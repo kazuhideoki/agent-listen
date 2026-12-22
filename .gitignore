@@ -1,0 +1,16 @@
+/target/
+/dist/
+/.work/
+/.outload/
+.DS_Store
+*.p8
+*.p12
+*.key
+.env*
+*.sqlite*
+*.wav
+*.ogg
+*.opus
+*.aiff
+*.m4a
+__pycache__/

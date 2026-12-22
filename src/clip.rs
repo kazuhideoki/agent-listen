@@ -1,0 +1,263 @@
+use crate::{
+    audio,
+    config::{Layout, atomic, lock, no_links, private_dir},
+    store::{self, valid_id},
+    time::{Span, clock, merge, now},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Clip {
+    pub clip_id: String,
+    pub created_ms: i64,
+    pub duration_ms: i64,
+    pub requested_range: Option<[String; 2]>,
+    pub span: Option<Span>,
+    pub sources: Vec<String>,
+    pub speed: f64,
+    pub gaps: Vec<Value>,
+    pub silence_skipped: Vec<Value>,
+    pub available: Vec<Span>,
+    pub snapshot_id: Option<String>,
+    pub speaker: Option<String>,
+    pub bytes: usize,
+}
+
+pub fn files(l: &Layout, id: &str) -> Result<PathBuf> {
+    ensure!(
+        id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Invalid clip ID"
+    );
+    let p = l.clips().join(id);
+    no_links(&p)?;
+    Ok(p)
+}
+
+fn issue(l: &Layout, mut meta: Clip, data: Vec<i16>) -> Result<Clip> {
+    let dir = files(l, &meta.clip_id)?;
+    let bytes = audio::encode(&data)?;
+    meta.bytes = bytes.len();
+    meta.duration_ms = (data.len() / audio::PER_MS) as i64;
+    private_dir(&dir)?;
+    atomic(&dir.join("audio.ogg"), &bytes)?;
+    atomic(&dir.join("clip.json"), &serde_json::to_vec(&meta)?)?;
+    Ok(meta)
+}
+
+pub fn render(
+    l: &Layout,
+    span: Span,
+    sources: &[String],
+    snapshot: Option<&str>,
+    speed: f64,
+) -> Result<Clip> {
+    ensure!(
+        span.duration() <= 1_200_000,
+        "Split audio into at most 20-minute intervals"
+    );
+    let _guard = lock(&l.run.join("data.lock"), false)?;
+    let (root, selected) = if let Some(s) = snapshot {
+        let (root, m) = store::snapshot(l, s)?;
+        ensure!(
+            m.span().contains(span) && sources.iter().all(|k| m.sources.contains(k)),
+            "Outside snapshot range or sources"
+        );
+        (
+            root,
+            if sources.is_empty() {
+                m.sources
+            } else {
+                sources.to_vec()
+            },
+        )
+    } else {
+        (l.recordings.clone(), sources.to_vec())
+    };
+    let rows = store::chunks(&root, span, &selected)?;
+    let sources = if selected.is_empty() {
+        store::source_list(&rows)
+    } else {
+        selected
+    };
+    ensure!(
+        !sources.is_empty() && sources.len() <= 32,
+        "No finalized sources in range"
+    );
+    let mut mix = vec![0i32; span.duration() as usize * audio::PER_MS];
+    let mut gaps = vec![];
+    let mut available = vec![];
+    for src in &sources {
+        let mut used = vec![];
+        for row in rows.iter().filter(|r| &r.source == src) {
+            let Some(part) = row.span.intersection(span) else {
+                continue;
+            };
+            let parts = part.minus(&used);
+            if parts.is_empty() {
+                continue;
+            }
+            let Ok(samples) = row.samples(&root) else {
+                continue;
+            };
+            for s in parts {
+                let src_i = (s.start_ms - row.span.start_ms) as usize * audio::PER_MS;
+                let dest_i = (s.start_ms - span.start_ms) as usize * audio::PER_MS;
+                let n = s.duration() as usize * audio::PER_MS;
+                for (out, x) in mix[dest_i..dest_i + n]
+                    .iter_mut()
+                    .zip(&samples[src_i..src_i + n])
+                {
+                    *out += i32::from(*x)
+                }
+                used.push(s);
+            }
+        }
+        for g in span.minus(&used) {
+            gaps.push(json!([src, clock(g.start_ms), clock(g.end_ms)]))
+        }
+        available.extend(used);
+    }
+    ensure!(
+        !available.is_empty(),
+        "No readable audio in the requested range"
+    );
+    let peak = mix
+        .iter()
+        .map(|x| x.unsigned_abs())
+        .max()
+        .unwrap_or(0)
+        .max(32767);
+    let samples = mix
+        .into_iter()
+        .map(|v| v as f64 * 32767.0 / peak as f64)
+        .map(|s| s as i16)
+        .collect();
+    issue(
+        l,
+        Clip {
+            clip_id: store::id(),
+            created_ms: now(),
+            duration_ms: 0,
+            requested_range: Some(span.iso()),
+            span: Some(span),
+            sources,
+            speed,
+            gaps,
+            silence_skipped: vec![],
+            available: merge(available),
+            snapshot_id: snapshot.map(String::from),
+            speaker: None,
+            bytes: 0,
+        },
+        audio::speed(samples, speed)?,
+    )
+}
+
+pub fn speakers(l: &Layout) -> Result<BTreeMap<String, String>> {
+    let path = l.speakers.join("names.json");
+    no_links(&path)?;
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let names: BTreeMap<String, String> = serde_json::from_slice(&fs::read(path)?)?;
+    Ok(names)
+}
+pub fn speaker(l: &Layout, id: &str) -> Result<Clip> {
+    let _guard = lock(&l.run.join("data.lock"), false)?;
+    ensure!(
+        speakers(l)?.contains_key(id)
+            && !id.is_empty()
+            && !id.contains('/')
+            && !id.chars().any(char::is_control),
+        "Unknown speaker ID"
+    );
+    let path = l.speakers.join(format!("{id}.wav"));
+    no_links(&path)?;
+    let data = audio::load(&path)?;
+    ensure!(
+        data.len() <= audio::RATE as usize * 60,
+        "Reference must be at most 60 seconds"
+    );
+    issue(
+        l,
+        Clip {
+            clip_id: store::id(),
+            created_ms: now(),
+            duration_ms: 0,
+            requested_range: None,
+            span: None,
+            sources: vec![],
+            speed: 1.,
+            gaps: vec![],
+            silence_skipped: vec![],
+            available: vec![],
+            snapshot_id: None,
+            speaker: Some(id.into()),
+            bytes: 0,
+        },
+        data,
+    )
+}
+
+fn read_meta(dir: &Path) -> Result<Clip> {
+    let path = dir.join("clip.json");
+    no_links(&path)?;
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result<Vec<u8>> {
+    let fd = fs::File::open(l.run.join("data.lock"))?;
+    fs2::FileExt::lock_shared(&fd)?;
+    let dir = files(l, id)?;
+    let m = read_meta(&dir)?;
+    ensure!(
+        m.clip_id == id && now() - m.created_ms <= 604800000,
+        "Invalid or expired clip"
+    );
+    let path = dir.join("audio.ogg");
+    no_links(&path)?;
+    ensure!(offset >= 0 && offset < m.duration_ms, "Invalid offset");
+    let n = duration.unwrap_or(m.duration_ms - offset);
+    ensure!(n > 0 && n <= m.duration_ms - offset, "Slice outside clip");
+    if offset == 0 && n == m.duration_ms {
+        return Ok(fs::read(path)?);
+    }
+    let audio = audio::load(&path)?;
+    let range = offset as usize * audio::PER_MS..(offset + n) as usize * audio::PER_MS;
+    audio::encode(audio.get(range).context("Truncated clip")?)
+}
+
+pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
+    let mut count = 0;
+    for f in fs::read_dir(l.clips())? {
+        let f = f?;
+        let name = f.file_name().to_string_lossy().into_owned();
+        if !f.file_type()?.is_dir() || name.len() != 32 || !valid_id(&name) {
+            continue;
+        }
+        let should = match read_meta(&f.path()) {
+            Ok(meta) => {
+                now() - meta.created_ms >= 604800000
+                    || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
+            }
+            Err(_) => {
+                span.is_some()
+                    || f.metadata()?
+                        .modified()?
+                        .elapsed()
+                        .is_ok_and(|a| a.as_secs() > 3600)
+            }
+        };
+        if should {
+            fs::remove_dir_all(f.path())?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}

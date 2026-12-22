@@ -1,0 +1,324 @@
+import AppKit
+import AVFoundation
+import CoreAudio
+import ServiceManagement
+import SwiftUI
+
+typealias Object = [String: Any]
+
+func json(_ value: Any) -> Data? { try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed) }
+func decode(_ data: Data) -> Object? { (try? JSONSerialization.jsonObject(with: data)) as? Object }
+func text(_ value: Any?) -> String {
+    guard let value else { return "" }
+    if let value = value as? String { return value }
+    if let data = json(value), let string = String(data: data, encoding: .utf8) { return string }
+    return String(describing: value)
+}
+
+func requestAudio(_ sources: [String]) {
+    if sources.contains("microphone") && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+    }
+    if sources.contains(where: { $0.hasPrefix("application:") }) {
+        let description = CATapDescription(stereoMixdownOfProcesses: [])
+        description.isPrivate = true
+        var tap = AudioObjectID(kAudioObjectUnknown)
+        if AudioHardwareCreateProcessTap(description, &tap) == noErr { AudioHardwareDestroyProcessTap(tap) }
+    }
+}
+
+@main
+final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    static func main() {
+        umask(0o077)
+        let app = NSApplication.shared
+        let agent = Agent()
+        app.delegate = agent
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(agent) { app.run() }
+    }
+
+    private let cli = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("agent-listen")
+    private let service = Process()
+    private let channel = Pipe()
+    private var pending = Data()
+    private var item: NSStatusItem!
+    private var menu = NSMenu()
+    private var status = Object()
+    private var settings: NSWindow?
+    private var quitting = false
+    private var isOpen = false
+    private var apps: [String: String] = [:]
+    private var lastDiscovery = Date.distantPast
+    private var config: Object { status["config"] as? Object ?? [:] }
+    private var ja: Bool {
+        let selected = config["language"] as? String ?? "system"
+        return selected == "ja" || (selected == "system" && Locale.preferredLanguages.first?.hasPrefix("ja") == true)
+    }
+    private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.menu = menu
+        menu.delegate = self
+        refresh()
+        let output = Pipe()
+        service.executableURL = cli
+        service.arguments = ["serve"]
+        service.standardInput = channel
+        service.standardOutput = output
+        let errors = Pipe()
+        service.standardError = errors
+        output.fileHandleForReading.readabilityHandler = { [weak self] file in
+            let chunk = file.availableData
+            if chunk.isEmpty { file.readabilityHandler = nil; return }
+            DispatchQueue.main.async { self?.receive(chunk) }
+        }
+        service.terminationHandler = { [weak self] _ in
+            let data = errors.fileHandleForReading.readDataToEndOfFile()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.quitting { NSApp.reply(toApplicationShouldTerminate: true); return }
+                let info = decode(data)?["error"] as? String ?? self.tr("Recorder stopped. Reopen Agent Listen.", "録音が停止しました。Agent Listen を開き直してください。")
+                self.status = ["state": "error"]
+                self.refresh()
+                self.alert(info)
+            }
+        }
+        do { try service.run() } catch { alert(error.localizedDescription) }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !service.isRunning { return .terminateNow }
+        quitting = true
+        try? channel.fileHandleForWriting.close()
+        return .terminateLater
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showSettings() }
+        return true
+    }
+
+    private func receive(_ chunk: Data) {
+        pending.append(chunk)
+        while let end = pending.firstIndex(of: 10) {
+            let line = pending.prefix(upTo: end)
+            pending.removeSubrange(...end)
+            guard let event = decode(Data(line)) else { continue }
+            if let value = event["status"] as? Object {
+                status = value
+                refresh()
+            } else if let id = event["id"] as? String, let op = event["operation"] as? String {
+                let allow = confirm(op, event["details"] as? Object ?? [:])
+                if let data = json(["id": id, "allow": allow]) { try? channel.fileHandleForWriting.write(contentsOf: data + Data([10])) }
+            }
+        }
+    }
+    private func alert(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Agent Listen"
+        alert.informativeText = message
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+    private func confirm(_ op: String, _ d: Object) -> Bool {
+        let a = NSAlert()
+        var description = ""
+        switch op {
+        case "resume":
+            a.messageText = tr("Resume local recording?", "録音を再開しますか？")
+            description = text(d["sources"]) + "\n" + tr("Record only conversations you have permission to capture.", "録音が許可された会話だけを対象にしてください。")
+        case "settings":
+            a.messageText = tr("Apply recording settings?", "録音設定を変更しますか？")
+            if let added = d["add_sources"] as? [String], !added.isEmpty {
+                description += tr("New sources", "追加する音源") + "\n" + added.joined(separator: "\n") + "\n"
+            }
+            description += tr("Local transcription", "ローカル下書き") + "  " + text(d["transcription"]) + "\n"
+            description += "\(text(d["retention_days"])) " + tr("days", "日間") + "  ·  \(text(d["capacity_gb"])) GB\n"
+            if let removal = d["removal"] as? Object {
+                description += tr("Estimated removal", "削除見込み") + "  \(text(removal["chunks"])) chunks · \(text(removal["bytes"])) bytes\n"
+            }
+            if let paths = d["paths"] as? Object {
+                description += tr("Existing data stays in its current location.", "既存データは移動しません。") + "\n"
+                description += ["recordings","drafts","notes","snapshots","speakers","cache"].map { "\($0)  \(text(paths[$0]))" }.joined(separator: "\n")
+            }
+        case "forget":
+            a.messageText = tr("Permanently delete rolling audio?", "直近の録音を削除しますか？")
+            a.alertStyle = .warning
+            description = text(d["requested"]) + "\n" + tr("Whole overlapping chunks, drafts and temporary clips are removed. Snapshots and permanent notes are kept.", "重なる録音チャンク全体、下書き、一時クリップを削除します。保存済みスナップショットとノートは残ります。") + "\n" + text(d["affected_chunks"]) + "\n\(text(d["bytes"])) bytes"
+        case "archive":
+            a.messageText = tr("Keep this original audio indefinitely?", "この音声を期限なしで保存しますか？")
+            description = text(d["sources"]) + "\n" + text(d["requested"]) + "\n" + tr("Whole chunks may include adjacent audio.", "チャンク単位で前後の音声も含む場合があります。") + "\n" + text(d["stored_chunks"])
+        case "autostart":
+            a.messageText = tr("Change launch at login?", "ログイン時の起動を変更しますか？")
+            description = text(d["enabled"])
+        default: return false
+        }
+        a.informativeText = description
+        a.addButton(withTitle: tr("Cancel", "キャンセル"))
+        let button = a.addButton(withTitle: op == "forget" ? tr("Delete", "削除") : tr("Allow", "許可"))
+        button.hasDestructiveAction = op == "forget"
+        NSApp.activate(ignoringOtherApps: true)
+        let timer = Timer(timeInterval: 100, repeats: false) { _ in NSApp.abortModal() }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        let ok = a.runModal() == .alertSecondButtonReturn
+        timer.invalidate()
+        guard ok else { return false }
+        if op == "resume" { requestAudio(d["sources"] as? [String] ?? []) }
+        if op == "settings" { requestAudio(d["add_sources"] as? [String] ?? []) }
+        if op == "autostart" {
+            do {
+                if d["enabled"] as? Bool == true { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+            } catch { alert(error.localizedDescription); return false }
+        }
+        return true
+    }
+
+    private func execute(_ args: [String], input: Data? = nil, done: ((Any) -> Void)? = nil) {
+        let path = cli
+        DispatchQueue.global().async {
+            let process = Process()
+            process.executableURL = path
+            process.arguments = args
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            let stdin = Pipe()
+            process.standardInput = stdin
+            do {
+                try process.run()
+                if let input { try stdin.fileHandleForWriting.write(contentsOf: input) }
+                try stdin.fileHandleForWriting.close()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let result = try? JSONSerialization.jsonObject(with: data)
+                DispatchQueue.main.async {
+                    if process.terminationStatus == 0, let result { done?(result) }
+                    else if let message = (result as? Object)?["error"] as? String, message != "Operation cancelled" { self.alert(message) }
+                }
+            } catch { DispatchQueue.main.async { self.alert(error.localizedDescription) } }
+        }
+    }
+    private func title() -> (String, String) {
+        switch status["state"] as? String {
+        case "paused": return ("pause.circle", tr("Paused", "一時停止中"))
+        case "recording": return ("record.circle.fill", tr("Recording", "録音中"))
+        case "degraded", "error": return ("exclamationmark.triangle.fill", tr("Check sources", "音源を確認"))
+        case "idle": return ("circle.dashed", tr("No sources", "音源なし"))
+        default: return ("waveform", tr("Starting", "起動中"))
+        }
+    }
+    private func refresh() {
+        let (icon, name) = title()
+        item.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: name)
+        item.button?.toolTip = "Agent Listen · \(name)"
+        if !isOpen { buildMenu() }
+    }
+    func menuWillOpen(_ menu: NSMenu) {
+        isOpen = true
+        buildMenu()
+        if Date().timeIntervalSince(lastDiscovery) > 10 {
+            lastDiscovery = Date()
+            execute(["sources","discover"]) { rows in
+                self.apps = [:]
+                for row in rows as? [Object] ?? [] {
+                    if let key = row["source"] as? String { self.apps[key] = row["name"] as? String }
+                }
+                if self.isOpen { self.buildMenu() }
+            }
+        }
+    }
+    func menuDidClose(_ menu: NSMenu) { isOpen = false }
+    @discardableResult
+    private func add(_ m: NSMenu, _ title: String, _ args: [String] = [], checked: Bool? = nil) -> NSMenuItem {
+        let it = m.addItem(withTitle: title, action: args.isEmpty ? nil : #selector(action(_:)), keyEquivalent: "")
+        it.representedObject = args
+        it.target = self
+        if let checked { it.state = checked ? .on : .off }
+        return it
+    }
+    private func sub(_ title: String) -> NSMenu {
+        let sub = NSMenu()
+        add(menu, title).submenu = sub
+        return sub
+    }
+    private func buildMenu() {
+        menu.removeAllItems()
+        add(menu, "Agent Listen  ·  " + title().1)
+        if let until = status["paused_until"] as? String { add(menu,tr("Until ", "再開予定 ") + String(until.dropFirst(11).prefix(5))) }
+        if let states = status["sources"] as? [String:String] {
+            for (src,s) in states.sorted(by: { $0.key < $1.key }) where s != "recording" {
+                add(menu, "\(apps[src] ?? src) · \(s)")
+            }
+        }
+        let enabled = config["transcription"] as? Bool == true
+        if enabled, let draft = status["drafts"] as? Object {
+            let failed = draft["failed"] as? Int ?? 0
+            let n = draft["pending"] as? Int ?? 0
+            if failed > 0 { add(menu, tr("Retry failed drafts", "下書きを再試行") + " (\(failed))", ["retry"]) }
+            else { add(menu,n > 0 ? tr("Indexing", "下書き作成中") + " (\(n))" : tr("Index up to date", "下書きは最新です")) }
+        }
+        menu.addItem(.separator())
+        if status["state"] as? String == "paused" {
+            add(menu,tr("Resume recording", "録音を再開"),["resume"])
+        } else {
+            let p = sub(tr("Pause recording", "録音を一時停止"))
+            for n in [5,15,30,60] { add(p,"\(n) " + tr("minutes", "分"),["pause","--for","\(n)m"]) }
+            add(p,tr("Until resumed", "手動で再開するまで"),["pause"])
+        }
+        let sources = config["sources"] as? [String] ?? []
+        let s = sub(tr("Recording sources", "録音対象"))
+        var names = apps
+        for key in sources where names[key] == nil { names[key] = key.replacingOccurrences(of: "application:", with: "") }
+        names["microphone"] = tr("Microphone", "マイク")
+        for key in names.keys.sorted(by: { ($0 != "microphone" ? names[$0]! : "") < ($1 != "microphone" ? names[$1]! : "") }) {
+            add(s,names[key]!,["sources",sources.contains(key) ? "remove" : "add",key],checked:sources.contains(key))
+        }
+        add(menu, tr("Local transcription", "ローカル下書き"),["config","set","transcription",enabled ? "false" : "true"], checked:enabled)
+        menu.addItem(.separator())
+        let bytes = (status["storage"] as? Object)?["bytes"] as? Int64 ?? 0
+        let size = ByteCountFormatter.string(fromByteCount:bytes,countStyle:.decimal)
+        add(menu, tr("Storage", "使用容量") + "   \(size) / \(text(config["max_gb"])) GB")
+        let forget = sub(tr("Forget recent audio", "直近の録音を破棄"))
+        for n in [5,15,60] { add(forget,"\(n) " + tr("minutes…", "分…"),["forget","--last","\(n)m"]) }
+        menu.addItem(.separator())
+        add(menu,tr("Settings…", "設定…"),["@settings"]).keyEquivalent = ","
+        let auto = SMAppService.mainApp.status == .enabled
+        add(menu,tr("Launch at login", "ログイン時に起動"),["autostart",auto ? "off" : "on"],checked:auto)
+        add(menu,tr("Diagnostics…", "診断…"),["@doctor"])
+        menu.addItem(.separator())
+        add(menu,tr("Quit Agent Listen", "Agent Listen を終了"),["@quit"]).keyEquivalent = "q"
+    }
+    @objc private func action(_ sender: NSMenuItem) {
+        guard let args = sender.representedObject as? [String] else { return }
+        switch args.first {
+        case "@quit": NSApp.terminate(nil)
+        case "@settings": showSettings()
+        case "@doctor":
+            execute(["doctor"]) { data in
+                self.alert("Agent Listen \(text(self.status["version"]))\n" + self.title().1 + "\n" + text(self.status["sources"]) + "\n" + text(self.status["drafts"]) + "\n" + self.tr("For a full report, run agent-listen doctor.", "詳細は agent-listen doctor で確認できます。"))
+            }
+        default: execute(args)
+        }
+    }
+
+    private func showSettings() {
+        guard !config.isEmpty else { return }
+        if let settings,settings.isVisible { settings.makeKeyAndOrderFront(nil); return }
+        let panel = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 600,height: 440), styleMask:[.titled,.closable], backing:.buffered,defer:false)
+        panel.isReleasedWhenClosed = false
+        panel.title = tr("Agent Listen Settings", "Agent Listen 設定")
+        panel.contentView = NSHostingView(rootView: Preferences(current:config,paths:status["paths"] as? Object ?? [:],ja:ja) { [weak self,weak panel] value in
+            guard let self else { return }
+            if let value {
+                self.execute(["config","apply"],input:json(value)) { _ in panel?.close() }
+            } else { panel?.close() }
+        })
+        panel.center()
+        settings = panel
+        NSApp.activate(ignoringOtherApps:true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+}

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.kazuhideoki.agent-listen</string>
+<key>CFBundleName</key><string>Agent Listen</string>
+<key>CFBundleDisplayName</key><string>Agent Listen</string>
+<key>CFBundleExecutable</key><string>AgentListen</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>ja</string></array>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Record the selected microphone locally so you can find and replay conversations.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Capture audio from the applications you choose for local search and playback.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Build an on-device search index for recorded conversations.</string>
+</dict></plist>
