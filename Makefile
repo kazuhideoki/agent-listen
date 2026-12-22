@@ -9,6 +9,8 @@ IDENTITY ?= -
 PROFILE ?= debug
 ifeq ($(PROFILE),release)
 OPT := -O
+export RUSTFLAGS := $(RUSTFLAGS) --remap-path-prefix=$(HOME)=/builder
+export CFLAGS := $(CFLAGS) -ffile-prefix-map=$(HOME)=/builder
 CARGO_FLAGS := --release
 endif
 
@@ -22,6 +24,9 @@ build:
 	$(SWIFT) $(OPT) macos/Speech.swift -o "$(BIN)/agent-listen-speech"
 	ditto skills "$(RES)/skills"
 	cp LICENSE "$(RES)/"
+	python3 scripts/notices.py "$(RES)/THIRD_PARTY_NOTICES.txt"
+	xcrun swift scripts/icon.swift target/AppIcon.iconset
+	iconutil --convert icns -o "$(RES)/AppIcon.icns" target/AppIcon.iconset
 	$(MAKE) sign
 
 sign:

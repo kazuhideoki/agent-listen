@@ -1,7 +1,7 @@
 use crate::{
     audio,
     config::{Layout, atomic, lock, no_links, private_dir},
-    store::{self, valid_id},
+    store,
     time::{Span, clock, merge, now},
 };
 use anyhow::{Context, Result, ensure};
@@ -26,6 +26,8 @@ pub struct Clip {
     pub silence_skipped: Vec<Value>,
     pub available: Vec<Span>,
     pub snapshot_id: Option<String>,
+    pub archived_range: Option<[String; 2]>,
+    pub coverage: Option<String>,
     pub speaker: Option<String>,
     pub bytes: usize,
 }
@@ -63,12 +65,16 @@ pub fn render(
         "Split audio into at most 20-minute intervals"
     );
     let _guard = lock(&l.run.join("data.lock"), false)?;
+    let mut archived_range = None;
+    let mut coverage = None;
     let (root, selected) = if let Some(s) = snapshot {
         let (root, m) = store::snapshot(l, s)?;
         ensure!(
             m.span().contains(span) && sources.iter().all(|k| m.sources.contains(k)),
             "Outside snapshot range or sources"
         );
+        archived_range = Some(m.archived_range);
+        coverage = Some(if m.complete { "complete" } else { "incomplete" }.to_string());
         (
             root,
             if sources.is_empty() {
@@ -153,6 +159,8 @@ pub fn render(
             silence_skipped: vec![],
             available: merge(available),
             snapshot_id: snapshot.map(String::from),
+            archived_range,
+            coverage,
             speaker: None,
             bytes: 0,
         },
@@ -199,6 +207,8 @@ pub fn speaker(l: &Layout, id: &str) -> Result<Clip> {
             silence_skipped: vec![],
             available: vec![],
             snapshot_id: None,
+            archived_range: None,
+            coverage: None,
             speaker: Some(id.into()),
             bytes: 0,
         },
@@ -222,6 +232,14 @@ pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result
     );
     let path = dir.join("audio.ogg");
     no_links(&path)?;
+    let info = fs::symlink_metadata(&path)?;
+    ensure!(
+        info.is_file()
+            && info.len() == m.bytes as u64
+            && m.bytes <= 64 * 1024 * 1024
+            && (1..=1_200_000).contains(&m.duration_ms),
+        "Invalid clip payload"
+    );
     ensure!(offset >= 0 && offset < m.duration_ms, "Invalid offset");
     let n = duration.unwrap_or(m.duration_ms - offset);
     ensure!(n > 0 && n <= m.duration_ms - offset, "Slice outside clip");
@@ -238,24 +256,29 @@ pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
     for f in fs::read_dir(l.clips())? {
         let f = f?;
         let name = f.file_name().to_string_lossy().into_owned();
-        if !f.file_type()?.is_dir() || name.len() != 32 || !valid_id(&name) {
+        if !f.file_type()?.is_dir()
+            || name.len() != 32
+            || !name.bytes().all(|c| c.is_ascii_hexdigit())
+        {
             continue;
         }
         let should = match read_meta(&f.path()) {
-            Ok(meta) => {
+            Ok(meta) if meta.clip_id == name => {
                 now() - meta.created_ms >= 604800000
                     || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
             }
-            Err(_) => {
-                span.is_some()
-                    || f.metadata()?
-                        .modified()?
-                        .elapsed()
-                        .is_ok_and(|a| a.as_secs() > 3600)
-            }
+            _ => false,
         };
         if should {
-            fs::remove_dir_all(f.path())?;
+            for entry in ["clip.json", "audio.ogg", "observations.md"] {
+                let file = f.path().join(entry);
+                if file.exists() || file.is_symlink() {
+                    fs::remove_file(file)?;
+                }
+            }
+            if fs::read_dir(f.path())?.next().is_none() {
+                fs::remove_dir(f.path())?;
+            }
             count += 1;
         }
     }

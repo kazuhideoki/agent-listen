@@ -93,8 +93,17 @@ fn snapshots_replay_after_forget_and_reject_boundary_expansion() -> Result<()> {
     let result = store::forget(&l, w(t + 3000, t + 4000))?;
     assert_eq!(result["deleted_chunks"], 1);
     assert!(!clip::files(&l, &before.clip_id)?.exists());
-    assert_eq!(drafts::stats(&l)?["pending"], 0);
+    assert_eq!(drafts::stats(&l)?["pending"], 2);
+    assert_eq!(result["overlapping_snapshots"], 1);
+    let remainder = clip::render(&l, w(t, t + 10000), &mic(), None, 1.)?;
+    assert_eq!(
+        remainder.available,
+        vec![w(t, t + 3000), w(t + 4000, t + 10000)]
+    );
+    assert!(clip::render(&l, w(t + 3000, t + 4000), &mic(), None, 1.).is_err());
     let again = clip::render(&l, span, &mic(), Some(id), 1.)?;
+    assert_eq!(again.archived_range, Some(span.iso()));
+    assert_eq!(again.coverage.as_deref(), Some("complete"));
     assert_eq!(bytes, clip::slice(&l, &again.clip_id, 0, None)?);
     assert!(clip::render(&l, w(t, t + 1000), &mic(), Some(id), 1.).is_err());
     assert!(clip::render(&l, span, &["application:other".into()], Some(id), 1.).is_err());
@@ -199,4 +208,91 @@ fn interval_math_matches_discrete_union() {
             }
         }
     }
+}
+
+#[test]
+fn retention_preview_does_not_modify_the_store() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let t = now();
+    let old = t - 10 * 86_400_000;
+    store::record(&l, "microphone", old, &tone(400), true)?;
+    store::record(&l, "microphone", t - 500, &tone(400), true)?;
+    let preview = store::maintain(&l, &Config::default(), true)?;
+    assert_eq!(preview["chunks"], 1);
+    assert_eq!(store::stats(&l)?["chunks"], 2);
+    assert_eq!(drafts::stats(&l)?["pending"], 2);
+    store::maintain(&l, &Config::default(), false)?;
+    assert_eq!(store::stats(&l)?["chunks"], 1);
+    assert_eq!(drafts::stats(&l)?["pending"], 1);
+    assert!(store::chunks(&l.recordings, w(old, old + 400), &[])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn forgetting_only_removes_intersecting_cached_clips() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    store::record(&l, "microphone", 1000, &[0; 32000], true)?;
+    let kept = clip::render(&l, w(1000, 1500), &mic(), None, 1.)?;
+    let removed = clip::render(&l, w(1499, 2000), &mic(), None, 1.)?;
+    let report = store::forget(&l, w(1500, 1600))?;
+    assert_eq!(report["deleted_clips"], 1);
+    assert!(clip::slice(&l, &kept.clip_id, 0, None)?.starts_with(b"OggS"));
+    assert!(clip::slice(&l, &removed.clip_id, 0, None).is_err());
+    let rows = store::chunks(&l.recordings, w(1000, 3000), &[])?;
+    assert!(rows.iter().all(|c| c.file.is_none()));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(drafts::stats(&l)?["pending"], 0);
+    Ok(())
+}
+
+#[test]
+fn references_must_be_listed_and_local() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    fs::write(
+        l.speakers.join("names.json"),
+        br#"{"example":"Sample","other":"Another","../bad":"No"}"#,
+    )?;
+    fs::write(l.speakers.join("example.wav"), audio::wav(&tone(250))?)?;
+    symlink(l.speakers.join("example.wav"), l.speakers.join("other.wav"))?;
+    let r = clip::speaker(&l, "example")?;
+    assert_eq!(r.duration_ms, 250);
+    assert!(r.span.is_none());
+    assert!(clip::speaker(&l, "other").is_err());
+    assert!(clip::speaker(&l, "../bad").is_err());
+    assert!(clip::speaker(&l, "not-listed").is_err());
+    Ok(())
+}
+
+#[test]
+fn native_draft_wins_only_when_ready() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let c = db(&l.drafts, DRAFTS, true)?;
+    for (id, origin, status, text) in [
+        ("a", "imported", "ready", "older"),
+        ("b", "native", "pending", "newer"),
+    ] {
+        let segments = json!([{"start_ms":100,"end_ms":500,"text":text}]);
+        c.execute("INSERT INTO drafts(id,source,start_ms,end_ms,status,segments,origin) VALUES (?,'microphone',100,500,?,?,?)",rusqlite::params![id,status,if status=="pending"{"[]".to_owned()}else{segments.to_string()},origin])?;
+    }
+    let get = || drafts::search(&l, w(100, 501), &mic(), &[], true);
+    assert_eq!(get()?["items"][0]["text"], "older");
+    c.execute(
+        "UPDATE drafts SET status='ready', segments=? WHERE id='b'",
+        [json!([{"start_ms":100,"end_ms":500,"text":"newer"}]).to_string()],
+    )?;
+    assert_eq!(get()?["items"][0]["text"], "newer");
+    Ok(())
+}
+
+#[test]
+fn broken_draft_index_does_not_lose_the_recording() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    db(&l.drafts, DRAFTS, true)?.execute_batch("PRAGMA user_version=999")?;
+    assert!(!store::record(&l, "microphone", 1000, &tone(500), true)?);
+    assert!(
+        clip::render(&l, w(1000, 1500), &mic(), None, 1.)?
+            .gaps
+            .is_empty()
+    );
+    Ok(())
 }

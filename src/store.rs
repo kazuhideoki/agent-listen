@@ -47,7 +47,8 @@ pub fn db(dir: &Path, name: &str, write: bool) -> Result<Connection> {
 
 pub fn init(l: &Layout) -> Result<()> {
     l.init()?;
-    db(&l.recordings, INDEX, true)?;
+    db(&l.recordings, INDEX, true)?
+        .execute_batch("CREATE TABLE IF NOT EXISTS pending_delete(file TEXT PRIMARY KEY)")?;
     db(&l.drafts, DRAFTS, true)?;
     Ok(())
 }
@@ -100,7 +101,8 @@ impl Chunk {
         if let Some(path) = self.path(root)? {
             let mut samples = audio::load(&path)?;
             ensure!(
-                samples.len().abs_diff(n) <= audio::PER_MS * 2,
+                samples.len().abs_diff(n) <= audio::PER_MS * 2
+                    || (self.origin == "imported" && samples.len() > n),
                 "Chunk duration mismatch"
             );
             samples.resize(n, 0);
@@ -123,10 +125,10 @@ pub fn record(
     start: i64,
     samples: &[i16],
     transcribe: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let n = samples.len() / audio::PER_MS;
     if n == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let samples = &samples[..n * audio::PER_MS];
     let span = Span::new(start, start + n as i64, 600000)?;
@@ -144,14 +146,14 @@ pub fn record(
     } else {
         Some(audio::encode(samples)?)
     };
-    let _guard = config::lock(&l.run.join("data.lock"), true)?;
+    let _guard = config::lock(&l.run.join("data.lock"), false)?;
+    let conn = db(&l.recordings, INDEX, true)?;
     if let Some(data) = data {
         let name = format!("{}.opus", row.id);
         atomic(&l.recordings.join(&name), &data)?;
         row.bytes = data.len() as u64;
         row.file = Some(name);
     }
-    let conn = db(&l.recordings, INDEX, true)?;
     if let Err(e) = row.insert(&conn) {
         if let Some(f) = row.file {
             let _ = fs::remove_file(l.recordings.join(f));
@@ -164,12 +166,16 @@ pub fn record(
         } else {
             "pending"
         };
-        db(&l.drafts, DRAFTS, true)?.execute(
-            "INSERT INTO drafts(id,source,start_ms,end_ms,status) VALUES(?,?,?,?,?)",
-            params![row.id, source, start, span.end_ms, status],
-        )?;
+        // A failed secondary index must not interrupt the capture device.
+        let result = db(&l.drafts, DRAFTS, true).and_then(|d| {
+            Ok(d.execute(
+                "INSERT INTO drafts(id,source,start_ms,end_ms,status) VALUES(?,?,?,?,?)",
+                params![row.id, source, start, span.end_ms, status],
+            )?)
+        });
+        return Ok(result.is_ok());
     }
-    Ok(())
+    Ok(true)
 }
 
 pub fn chunks(root: &Path, span: Span, sources: &[String]) -> Result<Vec<Chunk>> {
@@ -314,7 +320,7 @@ pub fn archive(l: &Layout, span: Span, sources: &[String]) -> Result<Value> {
         !sources.is_empty() && span.duration() <= 10800000,
         "Specify sources and at most three hours"
     );
-    let _guard = config::lock(&l.run.join("data.lock"), true)?;
+    let _guard = config::lock(&l.run.join("data.lock"), false)?;
     let month = clock(span.start_ms)[..7].to_owned();
     let parent = l.snapshots.join(&month);
     let notes = l.notes.join(&month);
@@ -395,6 +401,97 @@ pub fn stats(l: &Layout) -> Result<Value> {
     Ok(json!({"chunks":n,"bytes":bytes,"oldest":first.map(clock),"latest":last.map(clock)}))
 }
 
+// A successful SQL commit makes old payloads unreachable. Keep their names in
+// SQLite until unlink succeeds so a crash or a temporarily busy volume can be retried.
+fn unlink_pending(l: &Layout, c: &Connection) -> Result<()> {
+    let mut query = c.prepare("SELECT file FROM pending_delete")?;
+    let names = query
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(query);
+    for name in names {
+        let (id, ext) = name.rsplit_once('.').context("Invalid deletion record")?;
+        ensure!(
+            valid_id(id) && matches!(ext, "opus" | "wav"),
+            "Invalid deletion record"
+        );
+        ensure!(
+            !c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chunks WHERE file=?)",
+                [&name],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "Audio still referenced"
+        );
+        if let Err(e) = fs::remove_file(l.recordings.join(&name))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+        c.execute("DELETE FROM pending_delete WHERE file=?", [&name])?;
+    }
+    Ok(())
+}
+
+// Keep both sides of a partial deletion. Rebuild activity for the surviving
+// samples, and queue fresh drafts only if this source was already indexed.
+fn preserve_edges(
+    l: &Layout,
+    row: &Chunk,
+    cut: Span,
+    tx: &Connection,
+    created: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let parts = row.span.minus(&[cut]);
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let samples = row
+        .samples(&l.recordings)
+        .context("Cannot preserve adjacent audio")?;
+    let indexed = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM speech.drafts WHERE id=?)",
+        [&row.id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    for part in parts {
+        let first = (part.start_ms - row.span.start_ms) as usize * audio::PER_MS;
+        let n = part.duration() as usize * audio::PER_MS;
+        let data = &samples[first..first + n];
+        let mut keep = Chunk {
+            id: id(),
+            span: part,
+            source: row.source.clone(),
+            file: None,
+            bytes: 0,
+            activity: audio::activity(data),
+            origin: row.origin.clone(),
+        };
+        if data.iter().any(|&s| s != 0) {
+            let name = format!("{}.opus", keep.id);
+            let path = l.recordings.join(&name);
+            let payload = audio::encode(data)?;
+            atomic(&path, &payload)?;
+            created.push(path);
+            keep.bytes = payload.len() as u64;
+            keep.file = Some(name);
+        }
+        keep.insert(tx)?;
+        if indexed && row.origin == "native" {
+            let status = if keep.file.is_some() {
+                "pending"
+            } else {
+                "silence"
+            };
+            tx.execute(
+                "INSERT INTO speech.drafts(id,source,start_ms,end_ms,status) VALUES(?,?,?,?,?)",
+                params![keep.id, keep.source, part.start_ms, part.end_ms, status],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<u64> {
     let mut c = db(&l.recordings, INDEX, true)?;
     let draft_path = l.drafts.join(DRAFTS);
@@ -403,43 +500,83 @@ fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<u64> 
         "ATTACH DATABASE ? AS speech",
         [draft_path.to_str().context("Invalid drafts path")?],
     )?;
-    let tx = c.transaction()?;
-    let mut bytes = 0;
-    for row in rows {
-        tx.execute("DELETE FROM chunks WHERE id=?", [&row.id])?;
-        tx.execute("DELETE FROM speech.drafts WHERE id=?", [&row.id])?;
-        if let Some(name) = &row.file {
-            ensure!(
-                valid_id(&row.id)
-                    && [format!("{}.opus", row.id), format!("{}.wav", row.id)].contains(name),
-                "Invalid audio filename"
-            );
-            if let Err(e) = fs::remove_file(l.recordings.join(name))
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(e.into());
+    let mut created = vec![];
+    let result = (|| -> Result<()> {
+        let tx = c.transaction()?;
+        for row in rows {
+            if let Some(cut) = forget {
+                preserve_edges(l, row, cut, &tx, &mut created)?;
+            }
+            tx.execute("DELETE FROM chunks WHERE id=?", [&row.id])?;
+            tx.execute("DELETE FROM speech.drafts WHERE id=?", [&row.id])?;
+            if let Some(name) = &row.file {
+                ensure!(
+                    valid_id(&row.id)
+                        && [format!("{}.opus", row.id), format!("{}.wav", row.id)].contains(name),
+                    "Invalid audio filename"
+                );
+                tx.execute(
+                    "INSERT OR IGNORE INTO pending_delete(file) VALUES(?)",
+                    [name],
+                )?;
             }
         }
-        bytes += row.bytes;
+        if let Some(span) = forget {
+            // Independently indexed drafts may span multiple source chunks.
+            tx.execute(
+                "DELETE FROM speech.drafts WHERE start_ms<? AND end_ms>?",
+                params![span.end_ms, span.start_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        for p in created {
+            let _ = fs::remove_file(p);
+        }
+        return Err(err);
     }
-    if let Some(span) = forget {
-        tx.execute(
-            "DELETE FROM speech.drafts WHERE start_ms<? AND end_ms>?",
-            params![span.end_ms, span.start_ms],
-        )?;
+    unlink_pending(l, &c)?;
+    Ok(rows.iter().map(|c| c.bytes).sum())
+}
+
+pub fn saved_overlaps(l: &Layout, span: Span) -> Result<usize> {
+    let mut count = 0;
+    for month in fs::read_dir(&l.snapshots)? {
+        let month = month?;
+        if !month.file_type()?.is_dir() {
+            continue;
+        }
+        for item in fs::read_dir(month.path())? {
+            let item = item?;
+            let id = format!(
+                "{}/{}",
+                month.file_name().to_string_lossy(),
+                item.file_name().to_string_lossy()
+            );
+            if let Ok((_, m)) = snapshot(l, &id)
+                && m.span().overlaps(span)
+            {
+                count += 1
+            }
+        }
     }
-    tx.commit()?;
-    Ok(bytes)
+    Ok(count)
 }
 
 pub fn forget(l: &Layout, span: Span) -> Result<Value> {
     let _guard = config::lock(&l.run.join("data.lock"), true)?;
     let rows = chunks(&l.recordings, span, &[])?;
-    let removed = remove_rows(l, &rows, Some(span))?;
+    let kept = saved_overlaps(l, span)?;
     let cached = crate::clip::prune(l, Some(span))?;
-    Ok(
-        json!({"deleted_chunks":rows.len(),"bytes":removed,"deleted_clips":cached,"requested_range":span.iso(),"snapshots_preserved":true,"notes_preserved":true}),
-    )
+    let removed = remove_rows(l, &rows, Some(span))?;
+    Ok(json!({
+        "affected_range":span.iso(), "deleted_chunks":rows.len(),
+        "replaced_bytes":removed, "deleted_clips":cached,
+        "requested_range":span.iso(), "snapshots_preserved":true,
+        "overlapping_snapshots":kept, "notes_preserved":true
+    }))
 }
 
 pub fn maintain(l: &Layout, cfg: &Config, preview: bool) -> Result<Value> {
@@ -458,7 +595,7 @@ pub fn maintain(l: &Layout, cfg: &Config, preview: bool) -> Result<Value> {
             &l.recordings,
             Span {
                 start_ms: 0,
-                end_ms: i64::MAX,
+                end_ms: if bytes > cap { i64::MAX } else { until },
             },
             &[],
         )?;
@@ -472,7 +609,10 @@ pub fn maintain(l: &Layout, cfg: &Config, preview: bool) -> Result<Value> {
         }
     }
     if !preview {
-        remove_rows(l, &doomed, None)?;
+        unlink_pending(l, &db(&l.recordings, INDEX, true)?)?;
+        if !doomed.is_empty() {
+            remove_rows(l, &doomed, None)?;
+        }
         db(&l.drafts, DRAFTS, true)?.execute("DELETE FROM drafts WHERE end_ms<=?", [until])?;
         crate::clip::prune(l, None)?;
     }

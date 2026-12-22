@@ -87,6 +87,8 @@ struct Server {
     capture: Capture,
     worker: Option<drafts::Worker>,
     decisions: Receiver<Value>,
+    listener: UnixListener,
+    pause_sequence: u64,
     maintenance_error: Option<String>,
 }
 
@@ -104,7 +106,17 @@ impl Server {
         } else {
             "degraded"
         };
-        json!({"state":state,"sources":sources,"paused_until":self.intent.until.map(clock),"config":self.cfg,"paths":self.layout,"storage":store::stats(&self.layout).ok(),"drafts":drafts::stats(&self.layout).ok(),"maintenance_error":self.maintenance_error,"version":env!("CARGO_PKG_VERSION")})
+        json!({
+            "state":state,
+            "sources":sources,
+            "paused_until":self.intent.until.map(clock),
+            "config":self.cfg,
+            "paths":self.layout,
+            "storage":store::stats(&self.layout).ok(),
+            "drafts":drafts::stats(&self.layout).ok(),
+            "maintenance_error":self.maintenance_error,
+            "version":env!("CARGO_PKG_VERSION")
+        })
     }
     fn set(&mut self, intent: Intent) -> Result<()> {
         if intent.paused {
@@ -120,17 +132,30 @@ impl Server {
         }
         Ok(())
     }
-    fn confirm(&self, operation: &str, details: Value) -> Result<()> {
+    fn confirm(&mut self, operation: &str, details: Value) -> Result<()> {
         let id = store::id();
         emit(&json!({"event":"approval","id":id,"operation":operation,"details":details}))?;
         let start = Instant::now();
+        let sequence = self.pause_sequence;
         while let Some(timeout) = Duration::from_secs(110).checked_sub(start.elapsed()) {
-            let Ok(v) = self.decisions.recv_timeout(timeout) else {
-                break;
-            };
-            if v["id"] == id {
-                ensure!(v["allow"] == true, "Operation cancelled");
-                return Ok(());
+            // A dialog must never hold up a privacy pause or a status check.
+            if let Ok((stream, _)) = self.listener.accept() {
+                let _ = self.respond(stream, true);
+            }
+            match self
+                .decisions
+                .recv_timeout(timeout.min(Duration::from_millis(60)))
+            {
+                Ok(v) if v["id"] == id => {
+                    ensure!(v["allow"] == true, "Operation cancelled");
+                    ensure!(
+                        operation != "resume" || sequence == self.pause_sequence,
+                        "A newer pause superseded this request"
+                    );
+                    return Ok(());
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => continue,
             }
         }
         bail!("Approval expired")
@@ -156,7 +181,17 @@ impl Server {
             } else {
                 Value::Null
             };
-            self.confirm("settings",json!({"add_sources":added,"paths":if changed{Some(&layout)}else{None},"transcription":next.transcription,"capacity_gb":next.max_gb,"retention_days":next.retention_days,"removal":impact}))?;
+            self.confirm(
+                "settings",
+                json!({
+                    "add_sources":added,
+                    "paths":if changed{Some(&layout)}else{None},
+                    "transcription":next.transcription,
+                    "capacity_gb":next.max_gb,
+                    "retention_days":next.retention_days,
+                    "removal":impact
+                }),
+            )?;
         }
         store::init(&layout)?;
         let restart = previous.sources != next.sources
@@ -201,6 +236,17 @@ impl Server {
                     until.is_none_or(|t| t > now() && t <= now() + 31 * 86400000),
                     "Invalid pause deadline"
                 );
+                ensure!(
+                    !self.intent.paused
+                        || until.is_none()
+                        || self
+                            .intent
+                            .until
+                            .zip(until)
+                            .is_some_and(|(old, new)| new >= old),
+                    "Resume explicitly before scheduling an earlier restart"
+                );
+                self.pause_sequence += 1;
                 self.set(Intent {
                     paused: true,
                     until,
@@ -222,20 +268,11 @@ impl Server {
             Request::Retry => return Ok(json!({"queued":drafts::retry(&self.layout)?})),
             Request::Forget { span } => {
                 Span::new(span.start_ms, span.end_ms, 31 * 86400000)?;
-                let rows = store::chunks(&self.layout.recordings, span, &[])?;
-                let a = rows
-                    .iter()
-                    .map(|r| r.span.start_ms)
-                    .min()
-                    .unwrap_or(span.start_ms)
-                    .min(span.start_ms);
-                let b = rows
-                    .iter()
-                    .map(|r| r.span.end_ms)
-                    .max()
-                    .unwrap_or(span.end_ms)
-                    .max(span.end_ms);
-                self.confirm("forget",json!({"requested":span.iso(),"affected_chunks":Span{start_ms:a,end_ms:b}.iso(),"bytes":rows.iter().map(|r|r.bytes).sum::<u64>()}))?;
+                let saved = store::saved_overlaps(&self.layout, span)?;
+                self.confirm(
+                    "forget",
+                    json!({"requested":span.iso(),"overlapping_snapshots":saved}),
+                )?;
                 self.capture.stop();
                 self.worker.take();
                 let result = store::forget(&self.layout, span);
@@ -261,15 +298,20 @@ impl Server {
         }
         Ok(self.status())
     }
-    fn respond(&mut self, mut s: UnixStream) -> Result<()> {
+    fn respond(&mut self, mut s: UnixStream, awaiting_approval: bool) -> Result<()> {
         s.set_read_timeout(Some(Duration::from_secs(2)))?;
         s.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut buf = String::new();
         BufReader::new(&s).take(65536).read_line(&mut buf)?;
         let reply = match serde_json::from_str(&buf)
             .map_err(anyhow::Error::from)
-            .and_then(|r| self.handle(r))
-        {
+            .and_then(|r| {
+                ensure!(
+                    !awaiting_approval || matches!(r, Request::Status | Request::Pause { .. }),
+                    "Another request is awaiting approval"
+                );
+                self.handle(r)
+            }) {
             Ok(v) => v,
             Err(e) => json!({"error":e.to_string()}),
         };
@@ -327,6 +369,8 @@ pub fn serve(cfg: Config, l: Layout) -> Result<()> {
         capture: Capture::default(),
         worker: None,
         decisions,
+        listener,
+        pause_sequence: 0,
         maintenance_error: None,
     };
     if !intent.paused {
@@ -343,9 +387,9 @@ pub fn serve(cfg: Config, l: Layout) -> Result<()> {
             })?;
             notify = None;
         }
-        match listener.accept() {
+        match server.listener.accept() {
             Ok((s, _)) => {
-                let _ = server.respond(s);
+                let _ = server.respond(s, false);
                 notify = None;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}

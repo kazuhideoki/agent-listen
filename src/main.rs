@@ -18,6 +18,13 @@ use clap::{Args, Parser, Subcommand};
 use config::{Config, Layout};
 use control::Request;
 use serde_json::{Value, json};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsEdit {
+    previous: Config,
+    next: Config,
+}
 use std::{
     env,
     io::{self, Read, Write},
@@ -175,7 +182,8 @@ impl Window {
                     .sources
                     .iter()
                     .enumerate()
-                    .all(|(i, s)| config::valid_source(s) && !self.sources[..i].contains(s)),
+                    .all(|(i, s)| (s == "file" || config::valid_source(s))
+                        && !self.sources[..i].contains(s)),
             "Invalid or duplicate source"
         );
         Span::new(self.start, self.end, 86_400_000)
@@ -253,10 +261,27 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
         Cmd::Skill { target, action } => return skills::apply(target, action),
         Cmd::Status => return status(&l),
         Cmd::Doctor => {
-            let exe = env::current_exe()?;
-            return Ok(
-                json!({"version":env!("CARGO_PKG_VERSION"),"paths":l,"status":status(&l).unwrap_or_else(|e|json!({"error":e.to_string()})),"storage":store::stats(&l).ok(),"speech_worker":exe.with_file_name("agent-listen-speech").is_file(),"drafts":drafts::stats(&l).ok(),"skills":skills::apply(skills::Target::Agents,skills::Action::Status)?,"model":cfg.model,"codex":env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p|p.join("codex").is_file())}),
-            );
+            let exe = env::current_exe()?.canonicalize()?;
+            let codex = env::var_os("AGENT_LISTEN_CODEX_BIN")
+                .map(std::path::PathBuf::from)
+                .map_or_else(
+                    || {
+                        env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                            .any(|p| p.join("codex").is_file())
+                    },
+                    |p| p.is_file(),
+                );
+            return Ok(json!({
+                "version":env!("CARGO_PKG_VERSION"),
+                "paths":l,
+                "status":status(&l).unwrap_or_else(|e|json!({"error":e.to_string()})),
+                "storage":store::stats(&l).ok(),
+                "speech_worker":exe.with_file_name("agent-listen-speech").is_file(),
+                "drafts":drafts::stats(&l).ok(),
+                "skills":skills::diagnostics()?,
+                "model":cfg.model,
+                "codex":codex
+            }));
         }
         Cmd::Pause { period } => {
             return request(Request::Pause {
@@ -274,7 +299,14 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
             let next = match action {
                 Settings::Show => return Ok(json!({"config":cfg,"paths":l})),
                 Settings::Set { key, value } => set(&cfg, &key, &value)?,
-                Settings::Apply => serde_json::from_reader(io::stdin().take(32768))?,
+                Settings::Apply => {
+                    let edit: SettingsEdit = serde_json::from_reader(io::stdin().take(65536))?;
+                    ensure!(
+                        edit.previous == cfg,
+                        "Configuration changed. Reopen Settings before saving."
+                    );
+                    edit.next
+                }
             };
             return request(Request::Config {
                 config: Box::new(next),
@@ -288,7 +320,21 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
                 Sources::List => return Ok(json!(cfg.sources)),
                 Sources::Discover => {
                     let s = apps::application_audio_snapshot()?;
-                    let items=s.applications.iter().map(|a|json!({"source":format!("application:{}",a.bundle_id),"name":a.display_name,"playing":s.processes.iter().any(|p|p.running_output && p.executable_path.starts_with(a.bundle_path.join("Contents")))})).collect::<Vec<_>>();
+                    let items = s
+                        .applications
+                        .iter()
+                        .map(|a| {
+                            let contents = a.bundle_path.join("Contents");
+                            let playing = s.processes.iter().any(|p| {
+                                p.running_output && p.executable_path.starts_with(&contents)
+                            });
+                            json!({
+                                "source":format!("application:{}",a.bundle_id),
+                                "name":a.display_name,
+                                "playing":playing
+                            })
+                        })
+                        .collect::<Vec<_>>();
                     return Ok(json!(items));
                 }
                 Sources::Add { source } | Sources::Remove { source } => {
@@ -385,12 +431,32 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
         _ => unreachable!(),
     }
 }
+fn dispatch(cmd: Cmd) -> Result<Value> {
+    if env::var_os("AGENT_LISTEN_WORKER").is_some() {
+        let Cmd::ClipSlice { clip_id, .. } = &cmd else {
+            bail!("Only clip-slice is available in listening workers");
+        };
+        ensure!(
+            env::var("AGENT_LISTEN_WORKER_IDS")?
+                .split(',')
+                .any(|s| s == clip_id),
+            "Clip not issued for this session"
+        );
+        // Do not read the user's config or initialize any directories in a worker.
+        let cfg = Config::default();
+        let layout = Layout::resolve(std::path::PathBuf::new(), &cfg)?;
+        return run(cmd, cfg, layout);
+    }
+    let (cfg, l) = config::load()?;
+    run(cmd, cfg, l)
+}
+
 fn main() {
     unsafe {
         libc::umask(0o077);
     }
     let args = Cli::parse();
-    match config::load().and_then(|(cfg, l)| run(args.command, cfg, l)) {
+    match dispatch(args.command) {
         Ok(Value::Null) => {}
         Ok(v) => println!("{v}"),
         Err(e) => {

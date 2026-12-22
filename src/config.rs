@@ -26,6 +26,7 @@ pub struct Paths {
 pub struct Config {
     pub schema_version: u32,
     pub language: String,
+    #[serde(default = "system_locale")]
     pub locale: String,
     pub transcription: bool,
     pub sources: Vec<String>,
@@ -35,28 +36,31 @@ pub struct Config {
     pub paths: Paths,
 }
 
+fn system_locale() -> String {
+    let lang = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default();
+    let locale = lang
+        .trim()
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .replace('_', "-");
+    if locale.is_empty() {
+        "en-US".into()
+    } else {
+        locale
+    }
+}
 impl Default for Config {
     fn default() -> Self {
-        let lang = std::process::Command::new("/usr/bin/defaults")
-            .args(["read", "-g", "AppleLocale"])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .unwrap_or_default();
-        let locale = lang
-            .trim()
-            .split('@')
-            .next()
-            .unwrap_or("")
-            .replace('_', "-");
         Self {
             schema_version: 1,
             language: "system".into(),
-            locale: if locale.is_empty() {
-                "en-US".into()
-            } else {
-                locale
-            },
+            locale: "en-US".into(),
             transcription: true,
             sources: vec!["microphone".into()],
             retention_days: 7,
@@ -169,13 +173,21 @@ pub fn load() -> Result<(Config, Layout)> {
     };
     let cfg: Config = match fs::read_to_string(&path) {
         Ok(s) => toml::from_str(&s).context("Invalid config.toml")?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config {
+            locale: system_locale(),
+            ..Default::default()
+        },
         Err(e) => return Err(e.into()),
     };
     let layout = Layout::resolve(path, &cfg)?;
     Ok((cfg, layout))
 }
 
+// The default macOS file system is case- and normalization-insensitive.
+fn mac_path(p: &Path) -> PathBuf {
+    use unicode_normalization::UnicodeNormalization;
+    PathBuf::from(p.to_string_lossy().to_lowercase().nfd().collect::<String>())
+}
 impl Layout {
     pub fn resolve(config: PathBuf, cfg: &Config) -> Result<Self> {
         cfg.validate()?;
@@ -232,14 +244,15 @@ impl Layout {
             ensure!(
                 !dirs[..i]
                     .iter()
-                    .any(|other| d.starts_with(other) || other.starts_with(d)),
+                    .any(|other| mac_path(d).starts_with(mac_path(other))
+                        || mac_path(other).starts_with(mac_path(d))),
                 "Storage directories must be separate"
             );
             if *d != &result.notes {
                 ensure!(
                     !d.components().any(|c| matches!(
-                        c.as_os_str().to_str(),
-                        Some("Mobile Documents" | "CloudStorage" | "iCloud Drive")
+                        c.as_os_str().to_string_lossy().to_lowercase().as_str(),
+                        "mobile documents" | "cloudstorage" | "icloud drive"
                     )),
                     "Audio and indexes must stay outside cloud sync folders"
                 );
@@ -261,6 +274,20 @@ impl Layout {
             private_dir(d)?;
         }
         private_dir(&self.clips())?;
+        for d in [
+            &self.recordings,
+            &self.drafts,
+            &self.snapshots,
+            &self.speakers,
+            &self.cache,
+        ] {
+            if d.ancestors().any(|p| p.join(".git").exists()) {
+                let ignore = d.join(".gitignore");
+                if !ignore.exists() {
+                    atomic(&ignore, b"*\n")?;
+                }
+            }
+        }
         Ok(())
     }
     pub fn socket(&self) -> PathBuf {

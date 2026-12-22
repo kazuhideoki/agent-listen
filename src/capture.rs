@@ -204,13 +204,18 @@ impl Worker {
         if let Some(start) = start
             && !data.is_empty()
         {
-            store::record(
+            let indexed = store::record(
                 &self.layout,
                 &self.name,
                 start,
                 &audio::resample(data, rate),
                 self.transcribe,
             )?;
+            self.state(if indexed {
+                "recording"
+            } else {
+                "recording_without_draft_index"
+            });
         }
         Ok(())
     }

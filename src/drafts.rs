@@ -47,7 +47,9 @@ fn transcribe(
         .suffix(".wav")
         .tempfile_in(&l.cache)?;
     wav.write_all(&audio::wav(samples)?)?;
-    let helper = env::current_exe()?.with_file_name("agent-listen-speech");
+    let helper = env::current_exe()?
+        .canonicalize()?
+        .with_file_name("agent-listen-speech");
     let mut stdout = tempfile::tempfile_in(&l.cache)?;
     let mut child = Command::new(helper)
         .arg(locale)
@@ -207,6 +209,20 @@ pub fn search(
     let conn = db(&l.drafts, DRAFTS, false)?;
     let mut q=conn.prepare("SELECT source,start_ms,end_ms,status,segments,origin FROM drafts WHERE start_ms<? AND end_ms>? ORDER BY start_ms DESC,origin='native' DESC")?;
     let mut r = q.query(params![span.end_ms, span.start_ms])?;
+    // Resolve overlaps at the segment level. A pending native draft has no
+    // usable text and should not suppress an imported observation.
+    let mut native = std::collections::BTreeMap::<String, Vec<Span>>::new();
+    let mut ready=conn.prepare("SELECT source,start_ms,end_ms FROM drafts WHERE origin='native' AND status='ready' AND start_ms<? AND end_ms>? ORDER BY start_ms")?;
+    let mut spans = ready.query(params![span.end_ms, span.start_ms])?;
+    while let Some(row) = spans.next()? {
+        native.entry(row.get(0)?).or_default().push(Span {
+            start_ms: row.get(1)?,
+            end_ms: row.get(2)?,
+        });
+    }
+    for ranges in native.values_mut() {
+        *ranges = crate::time::merge(std::mem::take(ranges))
+    }
     let mut out = vec![];
     let mut truncated = false;
     let mut statuses = std::collections::BTreeMap::<String, u32>::new();
@@ -229,7 +245,12 @@ pub fn search(
                 start_ms: s.start_ms,
                 end_ms: s.end_ms,
             };
-            if !span.overlaps(range) {
+            if !span.overlaps(range)
+                || (origin == "imported"
+                    && native
+                        .get(&source)
+                        .is_some_and(|spans| spans.iter().any(|s| s.contains(range))))
+            {
                 continue;
             }
             if find {
