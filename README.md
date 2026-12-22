@@ -104,6 +104,8 @@ The defaults are **7 days** and **10 GB** of rolling audio, whichever limit is r
 
 On a Mac with Xcode 26 or later, a current stable Rust toolchain, CMake and Python 3, run `make check` and `make release`. The result is `dist/AgentListen.app`. Local builds use an ad hoc signature by default.
 
+To build and update `/Applications/AgentListen.app` in one step, run `make install`. To install an extracted release, use `make install APP="/path/to/AgentListen.app"`. A running recorder restarts with a brief gap. See [local installation](docs/build.md#local-installation) for signing and destination options.
+
 Contributions are welcome. Use synthetic inputs in tests and keep personal recordings, transcripts and diagnostics out of issues and pull requests.
 
 [MIT license](LICENSE). The release includes third-party notices in `Contents/Resources`.

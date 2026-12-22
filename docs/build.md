@@ -17,6 +17,26 @@ dist/AgentListen.app/Contents/MacOS/agent-listen --version
 
 For experiments, set `AGENT_LISTEN_HOME` to a dedicated, short, absolute private path for both the app process and CLI. Never point tests at a live store. Changing a shell variable alone does not affect an app launched by Finder.
 
+## Local installation
+
+Run one of these commands from the repository root.
+
+```sh
+# Build the current checkout in release mode and install it in /Applications.
+make install
+
+# Install a trusted, extracted release without rebuilding the app.
+make install APP="$HOME/Downloads/AgentListen.app"
+```
+
+The installer runs with `xcrun swift`. Set `INSTALL_DIR="$HOME/Applications"` to use another existing, writable directory. Keep the same destination across updates so the CLI and skill links continue to work.
+
+The installer verifies a staged copy before quitting the running app. It rejects downgrades. When the installed app uses a signing certificate, the replacement must satisfy its signing requirement.
+
+An identical bundle leaves the recorder running. For an update, the installer swaps bundles and reopens the app only if it was running. Recording resumes according to the saved settings, with a short gap during the restart. On first install, open the app and follow the [setup guide](../README.md#install).
+
+To update a Developer ID release, `make install` looks in your keychain for a Developer ID Application identity from the same team. If you do not have that identity, use the extracted release with `APP=...`. For a first build, use `IDENTITY="$SIGNING_IDENTITY"` to choose a signing identity. The default on a fresh install is ad hoc, which may require new permission grants after an update. Local builds skip notarization.
+
 ## Before a release
 
 - Match the version in `Cargo.toml`, `Cargo.lock` and `macos/Info.plist`. Increase the bundle build number for each release. Build in a clean checkout and inspect the files under `Contents`.

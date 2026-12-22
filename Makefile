@@ -7,6 +7,7 @@ BIN := $(APP)/Contents/MacOS
 RES := $(APP)/Contents/Resources
 IDENTITY ?= -
 PROFILE ?= debug
+INSTALL_DIR ?= /Applications
 ifeq ($(PROFILE),release)
 OPT := -O
 export RUSTFLAGS := $(RUSTFLAGS) --remap-path-prefix=$(HOME)=/builder
@@ -14,7 +15,7 @@ export CFLAGS := $(CFLAGS) -ffile-prefix-map=$(HOME)=/builder
 CARGO_FLAGS := --release
 endif
 
-.PHONY: build check sign release
+.PHONY: build check sign release install
 build:
 	cargo build --locked $(CARGO_FLAGS)
 	mkdir -p "$(BIN)" "$(RES)"
@@ -41,6 +42,23 @@ check:
 	cargo test --locked
 	$(SWIFT) -typecheck macos/App.swift macos/Preferences.swift
 	$(SWIFT) -module-name LocalSpeech -typecheck macos/Speech.swift
+	xcrun swiftc -typecheck scripts/install.swift
 
 release:
 	$(MAKE) PROFILE=release build
+
+# A supplied bundle is installed as-is. For a build from this checkout,
+# prefer the installed Developer ID team so macOS keeps its permission grants.
+install:
+ifneq ($(origin APP),command line)
+	@identity="$(IDENTITY)"; \
+	if [[ "$$identity" = - && -d "$(INSTALL_DIR)/AgentListen.app" ]]; then \
+		team=$$(/usr/bin/codesign -dv "$(INSTALL_DIR)/AgentListen.app" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=\([A-Z0-9]*\)$$/\1/p'); \
+		if [[ -n "$$team" ]]; then \
+			identity=$$(/usr/bin/security find-identity -v -p codesigning | /usr/bin/awk -v team="($$team)" '/Developer ID Application:/ && index($$0, team) { print $$2; exit }'); \
+			[[ -n "$$identity" ]] || { echo "Matching Developer ID unavailable. Use make install APP=/path/to/AgentListen.app with a signed release." >&2; exit 1; }; \
+		fi; \
+	fi; \
+	$(MAKE) release IDENTITY="$$identity"
+endif
+	xcrun swift scripts/install.swift "$(APP)" "$(INSTALL_DIR)"
