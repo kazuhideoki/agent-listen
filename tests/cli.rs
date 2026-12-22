@@ -62,6 +62,16 @@ fn independent_reads_and_private_control() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    // Accept can happen before a client's JSON request has fully arrived.
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    stream.write_all(b"{\"com").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    stream.write_all(b"mand\":\"status\"}\n").unwrap();
+    let state: Value = serde_json::from_reader(stream).unwrap();
+    assert_eq!(state["state"], "paused");
     fails(root, &["serve"]);
     fails(root, &["pause", "--for", "5s"]);
     assert_eq!(
@@ -122,6 +132,23 @@ fn independent_reads_and_private_control() {
     assert_eq!(ok(root, &["doctor"])["status"]["state"], "stopped");
     assert_eq!(ok(root, &["config", "show"])["config"]["language"], "ja");
     assert_eq!(ok(root, &["find", "unknown"])["items"], json!([]));
+    fails(root, &["find", "unknown", "--source", "com.example.Call"]);
+    fails(
+        root,
+        &["find", "--source", "microphone", "--source", "microphone"],
+    );
+    assert_eq!(
+        ok(
+            root,
+            &[
+                "find",
+                "unknown",
+                "--source",
+                "application:com.example.Call"
+            ]
+        )["items"],
+        json!([])
+    );
     assert_eq!(
         ok(root, &["activity", "0", "1000", "--source", "microphone"])["gaps"]
             .as_array()

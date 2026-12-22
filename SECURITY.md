@@ -37,6 +37,8 @@ The parent checks successful matching commands, the Ogg prefix, reported ranges 
 - While the app is running, maintenance expires rolling audio and drafts. The capacity limit counts rolling audio payloads. Database size, cache, notes, snapshots and speaker samples are additional. Lowering a limit can remove data immediately.
 - `forget --last 15m` uses the times shown in the confirmation. It trims rolling audio at the boundaries. It removes overlapping drafts, temporary clips and cached observations. Indexed native boundary fragments can be transcribed again. The result reports overlapping snapshots. Permanent notes, snapshots, speaker samples, exports and provider-side data remain.
 - An archive stores whole source chunks and may include audio adjacent to the selected range. Playback through the CLI is limited to the manifest range. If retaining adjacent sound is inappropriate, decline the archive.
+- The app archives only the chunks listed when it requests approval. If recording is still in progress, later chunks can appear as gaps. Request a new archive after recording finishes to include them.
+- If a boundary chunk cannot be decoded, `forget` keeps that chunk to protect audio outside the requested interval and reports partial deletion. The other affected chunks, overlapping drafts and temporary clips are still processed. Check the error before assuming the interval is clear.
 - Cached clips expire after seven days. Maintenance removes them when the app runs. The OS can clear the cache earlier. Changing directories leaves previous files outside the new cleanup schedule.
 - Deletion is logical removal. Backups, filesystem snapshots, running processes and copies made by other tools may persist. Uninstalling the application leaves its data intact.
 

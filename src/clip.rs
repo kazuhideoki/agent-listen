@@ -48,8 +48,9 @@ fn issue(l: &Layout, mut meta: Clip, data: Vec<i16>) -> Result<Clip> {
     meta.bytes = bytes.len();
     meta.duration_ms = (data.len() / audio::PER_MS) as i64;
     private_dir(&dir)?;
-    atomic(&dir.join("audio.ogg"), &bytes)?;
+    // Publish the deletion range before writing any sensitive payload.
     atomic(&dir.join("clip.json"), &serde_json::to_vec(&meta)?)?;
+    atomic(&dir.join("audio.ogg"), &bytes)?;
     Ok(meta)
 }
 
@@ -221,6 +222,21 @@ fn read_meta(dir: &Path) -> Result<Clip> {
     no_links(&path)?;
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
+
+// The worker runs without the store lock. A deleted clip's directory can
+// survive cleanup if it also contains unrelated files such as .DS_Store.
+pub fn observation_path(l: &Layout, clip: &Clip) -> Result<PathBuf> {
+    let dir = files(l, &clip.clip_id)?;
+    let meta = read_meta(&dir).context("The source clip was removed while listening")?;
+    ensure!(
+        meta.clip_id == clip.clip_id
+            && meta.created_ms == clip.created_ms
+            && fs::symlink_metadata(dir.join("audio.ogg")).is_ok_and(|f| f.is_file()),
+        "The source clip was removed while listening"
+    );
+    Ok(dir.join("observations.md"))
+}
+
 pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result<Vec<u8>> {
     let fd = fs::File::open(l.run.join("data.lock"))?;
     fs2::FileExt::lock_shared(&fd)?;
@@ -253,34 +269,59 @@ pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result
 
 pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
     let mut count = 0;
-    for f in fs::read_dir(l.clips())? {
-        let f = f?;
-        let name = f.file_name().to_string_lossy().into_owned();
-        if !f.file_type()?.is_dir()
-            || name.len() != 32
-            || !name.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            continue;
+    no_links(&l.clips())?;
+    let entries = match fs::read_dir(l.clips()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
+    let mut result = Ok(());
+    for entry in entries {
+        result = result.and(prune_one(entry?, span).map(|removed| count += usize::from(removed)));
+    }
+    result?;
+    Ok(count)
+}
+
+fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
+    let name = f.file_name().to_string_lossy().into_owned();
+    if !f.file_type()?.is_dir() || name.len() != 32 || !name.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Ok(false);
+    }
+    let path = f.path();
+    let should = match read_meta(&path) {
+        Ok(meta) if meta.clip_id == name => {
+            now() - meta.created_ms >= 604800000
+                || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
         }
-        let should = match read_meta(&f.path()) {
-            Ok(meta) if meta.clip_id == name => {
-                now() - meta.created_ms >= 604800000
-                    || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
-            }
-            _ => false,
-        };
-        if should {
-            for entry in ["clip.json", "audio.ogg", "observations.md"] {
-                let file = f.path().join(entry);
-                if file.exists() || file.is_symlink() {
-                    fs::remove_file(file)?;
-                }
-            }
-            if fs::read_dir(f.path())?.next().is_none() {
-                fs::remove_dir(f.path())?;
-            }
-            count += 1;
+        // An interrupted cleanup in an older build could leave only the payloads.
+        // Never infer overlap for an unknown range or touch an unrelated folder.
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            f.metadata()?
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age.as_secs() >= 604800)
+                && (path.join("audio.ogg").is_file() || path.join("observations.md").is_file())
+        }
+        _ => false,
+    };
+    if !should {
+        return Ok(false);
+    }
+    // Keep metadata until the last payload is gone so failed removals retry.
+    for entry in ["audio.ogg", "observations.md", "clip.json"] {
+        if let Err(e) = fs::remove_file(path.join(entry))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
         }
     }
-    Ok(count)
+    if fs::read_dir(&path)?.next().is_none() {
+        fs::remove_dir(&path)?;
+    }
+    Ok(true)
 }

@@ -43,6 +43,8 @@ fn transcribe(
     samples: &[i16],
     stop: &AtomicBool,
 ) -> Result<Vec<Segment>> {
+    // macOS may purge Caches while the recorder is running.
+    private_dir(&l.cache)?;
     let mut wav = tempfile::Builder::new()
         .suffix(".wav")
         .tempfile_in(&l.cache)?;

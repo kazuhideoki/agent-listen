@@ -46,6 +46,11 @@ fn mic() -> Vec<String> {
     vec!["microphone".into()]
 }
 
+fn archive_current(l: &Layout, span: Span, sources: &[String]) -> Result<serde_json::Value> {
+    let rows = store::chunks(&l.recordings, span, sources)?;
+    store::archive(l, span, sources, rows)
+}
+
 #[test]
 fn silent_chunks_and_unrecorded_gaps_are_distinct() -> Result<()> {
     let (_dir, l) = fixture()?;
@@ -81,11 +86,11 @@ fn snapshots_replay_after_forget_and_reject_boundary_expansion() -> Result<()> {
     let t = now() - 20000;
     store::record(&l, "microphone", t, &tone(10000), true)?;
     let span = w(t + 500, t + 9500);
-    let first = store::archive(&l, span, &mic())?;
+    let first = archive_current(&l, span, &mic())?;
     let id = first["snapshot_id"].as_str().unwrap();
     assert_eq!(first["complete"], true);
     assert_eq!(
-        store::archive(&l, w(t + 1500, t + 2000), &mic())?["reused"],
+        archive_current(&l, w(t + 1500, t + 2000), &mic())?["reused"],
         true
     );
     let before = clip::render(&l, span, &mic(), None, 1.)?;
@@ -115,16 +120,16 @@ fn snapshots_replay_after_forget_and_reject_boundary_expansion() -> Result<()> {
 fn incomplete_or_corrupt_archive_is_never_reused() -> Result<()> {
     let (_dir, l) = fixture()?;
     store::record(&l, "microphone", 2000, &tone(500), false)?;
-    let first = store::archive(&l, w(2000, 3000), &mic())?;
+    let first = archive_current(&l, w(2000, 3000), &mic())?;
     assert_eq!(first["complete"], false);
-    assert_eq!(store::archive(&l, w(2000, 2400), &mic())?["reused"], false);
-    let full = store::archive(&l, w(2000, 2500), &mic())?;
+    assert_eq!(archive_current(&l, w(2000, 2400), &mic())?["reused"], false);
+    let full = archive_current(&l, w(2000, 2500), &mic())?;
     let (dir, _) = store::snapshot(&l, full["snapshot_id"].as_str().unwrap())?;
     let file = store::chunks(&dir, w(2000, 2500), &mic())?[0]
         .path(&dir)?
         .unwrap();
     fs::write(file, b"short")?;
-    assert_eq!(store::archive(&l, w(2000, 2500), &mic())?["reused"], false);
+    assert_eq!(archive_current(&l, w(2000, 2500), &mic())?["reused"], false);
     Ok(())
 }
 
@@ -294,5 +299,150 @@ fn broken_draft_index_does_not_lose_the_recording() -> Result<()> {
             .gaps
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn archive_excludes_chunks_finalized_while_confirmation_is_open() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let span = w(1000, 2500);
+    store::record(&l, "microphone", 1000, &tone(1000), false)?;
+    let presented = store::chunks(&l.recordings, span, &mic())?;
+    store::record(&l, "microphone", 2000, &tone(1000), false)?;
+    let saved = store::archive(&l, span, &mic(), presented)?;
+    assert_eq!(saved["complete"], false);
+    let (root, _) = store::snapshot(&l, saved["snapshot_id"].as_str().unwrap())?;
+    assert_eq!(store::chunks(&root, w(0, 3000), &[])?.len(), 1);
+    assert!(store::chunks(&root, w(2000, 3000), &[])?.is_empty());
+    assert_eq!(archive_current(&l, span, &mic())?["complete"], true);
+    Ok(())
+}
+
+#[test]
+fn a_blocked_unlink_does_not_block_other_retention_work() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let t = now();
+    let old = t - 9 * 86_400_000;
+    store::record(&l, "microphone", old, &tone(400), true)?;
+    store::record(&l, "microphone", t - 500, &tone(400), true)?;
+    let recent = store::chunks(&l.recordings, w(t - 500, t), &mic())?;
+    let live = recent[0].file.as_deref().unwrap();
+    let clip = clip::render(&l, w(old, old + 400), &mic(), None, 1.)?;
+    let dir = clip::files(&l, &clip.clip_id)?;
+    let mut expired = clip;
+    expired.created_ms = old;
+    fs::write(dir.join("clip.json"), serde_json::to_vec(&expired)?)?;
+    let c = db(&l.recordings, INDEX, true)?;
+    // A directory at a former payload path cannot be removed as a file.
+    fs::create_dir(l.recordings.join("blocked.opus"))?;
+    fs::write(l.recordings.join("obsolete.opus"), b"obsolete")?;
+    for name in ["blocked.opus", "obsolete.opus", live] {
+        c.execute("INSERT INTO pending_delete(file) VALUES(?)", [name])?;
+    }
+    let pending = || {
+        c.query_row("SELECT count(*) FROM pending_delete", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    assert!(store::maintain(&l, &Config::default(), false).is_err());
+    assert_eq!(pending()?, 1);
+    assert!(!l.recordings.join("obsolete.opus").exists());
+    assert!(l.recordings.join(live).is_file());
+    assert_eq!(store::stats(&l)?["chunks"], 1);
+    assert_eq!(drafts::stats(&l)?["pending"], 1);
+    assert!(!dir.exists());
+    fs::remove_dir(l.recordings.join("blocked.opus"))?;
+    store::maintain(&l, &Config::default(), false)?;
+    assert_eq!(pending()?, 0);
+    Ok(())
+}
+
+#[test]
+fn forget_retains_bad_edges_and_reports_partial_deletion() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    for start in [1000, 2000, 3000] {
+        store::record(&l, "microphone", start, &tone(1000), true)?;
+    }
+    let requested = w(1500, 3500);
+    let clip = clip::render(&l, requested, &mic(), None, 1.)?;
+    let rows = store::chunks(&l.recordings, requested, &mic())?;
+    let broken = rows[0].path(&l.recordings)?.unwrap();
+    let whole = rows[1].path(&l.recordings)?.unwrap();
+    fs::write(&broken, b"bad payload")?;
+    let error = store::forget(&l, requested).unwrap_err();
+    assert!(error.to_string().contains("Partial deletion"));
+    assert_eq!(fs::read(&broken)?, b"bad payload");
+    assert!(!whole.exists());
+    assert!(!clip::files(&l, &clip.clip_id)?.exists());
+    let remaining = store::chunks(&l.recordings, w(0, 5000), &mic())?;
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0].span, w(1000, 2000));
+    assert_eq!(remaining[1].span, w(3500, 4000));
+    assert_eq!(drafts::stats(&l)?["pending"], 1);
+    // A later explicit request covering the whole bad chunk can remove it.
+    store::forget(&l, w(1000, 2000))?;
+    assert!(!broken.exists());
+    Ok(())
+}
+
+#[test]
+fn forget_reports_all_simultaneous_cleanup_failures() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let span = w(0, 1000);
+    store::record(&l, "microphone", 0, &tone(1000), true)?;
+    let issued = clip::render(&l, span, &mic(), None, 1.)?;
+    let dir = clip::files(&l, &issued.clip_id)?;
+    fs::create_dir(dir.join("observations.md"))?;
+    let row = &store::chunks(&l.recordings, span, &mic())?[0];
+    fs::write(row.path(&l.recordings)?.unwrap(), b"bad boundary")?;
+    fs::create_dir(l.recordings.join("blocked.opus"))?;
+    db(&l.recordings, INDEX, true)?
+        .execute("INSERT INTO pending_delete VALUES('blocked.opus')", [])?;
+    let report = store::forget(&l, w(100, 900)).unwrap_err().to_string();
+    assert!(report.contains("unreadable boundary"));
+    assert!(report.contains("queued for removal"));
+    assert!(report.contains("Temporary clips or cached observations"));
+    Ok(())
+}
+
+#[test]
+fn clip_cleanup_recovers_after_an_interrupted_delete_or_missing_cache() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let span = w(0, 300);
+    store::record(&l, "microphone", 0, &tone(300), true)?;
+    let example = || -> Result<_> {
+        let clip = clip::render(&l, span, &mic(), None, 1.)?;
+        clip::files(&l, &clip.clip_id)
+    };
+    let damaged = example()?;
+    fs::create_dir(damaged.join("observations.md"))?;
+    let other = example()?;
+    assert!(clip::prune(&l, Some(span)).is_err());
+    assert!(damaged.join("clip.json").exists());
+    assert!(!other.exists());
+    fs::remove_dir(damaged.join("observations.md"))?;
+    assert_eq!(clip::prune(&l, Some(span))?, 1);
+    assert!(!damaged.exists());
+
+    let playing = clip::render(&l, span, &mic(), None, 1.)?;
+    let path = clip::observation_path(&l, &playing)?;
+    let unrelated = path.with_file_name(".DS_Store");
+    fs::write(&unrelated, b"keep")?;
+    assert_eq!(clip::prune(&l, Some(span))?, 1);
+    assert_eq!(fs::read(&unrelated)?, b"keep");
+    assert!(clip::observation_path(&l, &playing).is_err());
+    fs::remove_file(unrelated)?;
+    fs::remove_dir(path.parent().unwrap())?;
+
+    let orphan = example()?;
+    fs::remove_file(orphan.join("clip.json"))?;
+    assert_eq!(clip::prune(&l, Some(span))?, 0);
+    fs::File::open(&orphan)?.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+    assert_eq!(clip::prune(&l, None)?, 1);
+    assert!(!orphan.exists());
+    fs::remove_dir(l.clips())?;
+    fs::remove_dir(&l.cache)?;
+    assert_eq!(store::forget(&l, span)?["deleted_chunks"], 1);
+    assert_eq!(store::stats(&l)?["chunks"], 0);
     Ok(())
 }

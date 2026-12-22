@@ -315,7 +315,9 @@ pub fn snapshot(l: &Layout, id: &str) -> Result<(PathBuf, Manifest)> {
     );
     Ok((dir, m))
 }
-pub fn archive(l: &Layout, span: Span, sources: &[String]) -> Result<Value> {
+// Use exactly the chunks shown before approval. Capture can finalize another
+// chunk while the dialog is open, including audio beyond the displayed end.
+pub fn archive(l: &Layout, span: Span, sources: &[String], rows: Vec<Chunk>) -> Result<Value> {
     ensure!(
         !sources.is_empty() && span.duration() <= 10800000,
         "Specify sources and at most three hours"
@@ -347,7 +349,6 @@ pub fn archive(l: &Layout, span: Span, sources: &[String]) -> Result<Value> {
             return Ok(report(&m, true));
         }
     }
-    let rows = chunks(&l.recordings, span, sources)?;
     let temp = tempfile::Builder::new()
         .prefix(".pending-")
         .tempdir_in(&parent)?;
@@ -403,33 +404,41 @@ pub fn stats(l: &Layout) -> Result<Value> {
 
 // A successful SQL commit makes old payloads unreachable. Keep their names in
 // SQLite until unlink succeeds so a crash or a temporarily busy volume can be retried.
-fn unlink_pending(l: &Layout, c: &Connection) -> Result<()> {
+fn unlink_pending(l: &Layout) -> Result<()> {
+    let c = db(&l.recordings, INDEX, true)?;
     let mut query = c.prepare("SELECT file FROM pending_delete")?;
     let names = query
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
+    let mut result = Ok(());
     for name in names {
-        let (id, ext) = name.rsplit_once('.').context("Invalid deletion record")?;
-        ensure!(
-            valid_id(id) && matches!(ext, "opus" | "wav"),
-            "Invalid deletion record"
-        );
-        ensure!(
-            !c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chunks WHERE file=?)",
-                [&name],
-                |r| r.get::<_, bool>(0)
-            )?,
-            "Audio still referenced"
-        );
-        if let Err(e) = fs::remove_file(l.recordings.join(&name))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(e.into());
-        }
-        c.execute("DELETE FROM pending_delete WHERE file=?", [&name])?;
+        // Attempt every queued file, retaining the first error for diagnostics.
+        result = result.and(unlink_one(l, &c, &name));
     }
+    result
+}
+
+fn unlink_one(l: &Layout, c: &Connection, name: &str) -> Result<()> {
+    let (id, ext) = name.rsplit_once('.').context("Invalid deletion record")?;
+    ensure!(
+        valid_id(id) && matches!(ext, "opus" | "wav"),
+        "Invalid deletion record"
+    );
+    // An import may have restored the same ID since deletion was queued.
+    // In that case retire the obsolete request without touching live audio.
+    let live = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chunks WHERE file=?)",
+        [name],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if !live
+        && let Err(e) = fs::remove_file(l.recordings.join(name))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
+    c.execute("DELETE FROM pending_delete WHERE file=?", [name])?;
     Ok(())
 }
 
@@ -441,14 +450,16 @@ fn preserve_edges(
     cut: Span,
     tx: &Connection,
     created: &mut Vec<PathBuf>,
-) -> Result<()> {
+) -> Result<bool> {
     let parts = row.span.minus(&[cut]);
     if parts.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
-    let samples = row
-        .samples(&l.recordings)
-        .context("Cannot preserve adjacent audio")?;
+    // No authorization to destroy the adjacent audio. A bad boundary must
+    // not prevent processing unrelated rows and overlapping drafts.
+    let Ok(samples) = row.samples(&l.recordings) else {
+        return Ok(false);
+    };
     let indexed = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM speech.drafts WHERE id=?)",
         [&row.id],
@@ -489,10 +500,10 @@ fn preserve_edges(
             )?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
-fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<u64> {
+fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<usize> {
     let mut c = db(&l.recordings, INDEX, true)?;
     let draft_path = l.drafts.join(DRAFTS);
     no_links(&draft_path)?;
@@ -501,11 +512,15 @@ fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<u64> 
         [draft_path.to_str().context("Invalid drafts path")?],
     )?;
     let mut created = vec![];
+    let mut skipped = 0;
     let result = (|| -> Result<()> {
         let tx = c.transaction()?;
         for row in rows {
-            if let Some(cut) = forget {
-                preserve_edges(l, row, cut, &tx, &mut created)?;
+            if let Some(cut) = forget
+                && !preserve_edges(l, row, cut, &tx, &mut created)?
+            {
+                skipped += 1;
+                continue;
             }
             tx.execute("DELETE FROM chunks WHERE id=?", [&row.id])?;
             tx.execute("DELETE FROM speech.drafts WHERE id=?", [&row.id])?;
@@ -537,8 +552,7 @@ fn remove_rows(l: &Layout, rows: &[Chunk], forget: Option<Span>) -> Result<u64> 
         }
         return Err(err);
     }
-    unlink_pending(l, &c)?;
-    Ok(rows.iter().map(|c| c.bytes).sum())
+    Ok(skipped)
 }
 
 pub fn saved_overlaps(l: &Layout, span: Span) -> Result<usize> {
@@ -569,8 +583,24 @@ pub fn forget(l: &Layout, span: Span) -> Result<Value> {
     let _guard = config::lock(&l.run.join("data.lock"), true)?;
     let rows = chunks(&l.recordings, span, &[])?;
     let kept = saved_overlaps(l, span)?;
-    let cached = crate::clip::prune(l, Some(span))?;
-    let removed = remove_rows(l, &rows, Some(span))?;
+    let skipped = remove_rows(l, &rows, Some(span))?;
+    let pending = unlink_pending(l);
+    let cached = crate::clip::prune(l, Some(span));
+    let mut issues = Vec::new();
+    if skipped > 0 {
+        issues.push(format!(
+            "Kept {skipped} unreadable boundary chunk(s) to protect adjacent audio."
+        ));
+    }
+    if pending.is_err() {
+        issues.push("Some audio files remain queued for removal.".to_owned());
+    }
+    if cached.is_err() {
+        issues.push("Temporary clips or cached observations may remain.".to_owned());
+    }
+    ensure!(issues.is_empty(), "Partial deletion: {}", issues.join(" "));
+    let cached = cached?;
+    let removed = rows.iter().map(|c| c.bytes).sum::<u64>();
     Ok(json!({
         "affected_range":span.iso(), "deleted_chunks":rows.len(),
         "replaced_bytes":removed, "deleted_clips":cached,
@@ -609,12 +639,21 @@ pub fn maintain(l: &Layout, cfg: &Config, preview: bool) -> Result<Value> {
         }
     }
     if !preview {
-        unlink_pending(l, &db(&l.recordings, INDEX, true)?)?;
-        if !doomed.is_empty() {
-            remove_rows(l, &doomed, None)?;
-        }
-        db(&l.drafts, DRAFTS, true)?.execute("DELETE FROM drafts WHERE end_ms<=?", [until])?;
-        crate::clip::prune(l, None)?;
+        // Run independent cleanup tasks before reporting any failure. A busy
+        // file must not suspend retention for the rest of the store.
+        let removal = if doomed.is_empty() {
+            Ok(0)
+        } else {
+            remove_rows(l, &doomed, None)
+        };
+        let pending = unlink_pending(l);
+        let drafts = db(&l.drafts, DRAFTS, true)
+            .and_then(|c| Ok(c.execute("DELETE FROM drafts WHERE end_ms<=?", [until])?));
+        let clips = crate::clip::prune(l, None);
+        removal?;
+        pending?;
+        drafts?;
+        clips?;
     }
     Ok(
         json!({"chunks":doomed.len(),"bytes":doomed.iter().map(|r|r.bytes).sum::<u64>(),"before":clock(until),"preview":preview}),

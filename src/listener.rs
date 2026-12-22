@@ -341,9 +341,7 @@ pub fn run(l: &Layout, cfg: &Config, options: Listen, question: Option<String>) 
     )?;
     let partial = heard != [clip.span.unwrap()] || !clip.gaps.is_empty();
     let _guard = config::lock(&l.run.join("data.lock"), false)?;
-    let dir = clip::files(l, &clip.clip_id)?;
-    ensure!(dir.is_dir(), "The source clip was removed while listening");
-    let file = dir.join("observations.md");
+    let file = clip::observation_path(l, &clip)?;
     let meta = json!({
         "mode":if question.is_some(){"verify"}else{"listen"},
         "file":file,

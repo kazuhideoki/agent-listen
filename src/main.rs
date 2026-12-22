@@ -174,18 +174,18 @@ struct Window {
     #[arg(long = "source")]
     sources: Vec<String>,
 }
+fn validate_sources(sources: &[String]) -> Result<()> {
+    ensure!(
+        sources.len() <= 32
+            && sources.iter().enumerate().all(|(i, s)|
+                (s == "file" || config::valid_source(s)) && !sources[..i].contains(s)),
+        "Invalid or duplicate source. Use microphone, file or application:BUNDLE_ID"
+    );
+    Ok(())
+}
 impl Window {
     fn span(&self) -> Result<Span> {
-        ensure!(
-            self.sources.len() <= 32
-                && self
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .all(|(i, s)| (s == "file" || config::valid_source(s))
-                        && !self.sources[..i].contains(s)),
-            "Invalid or duplicate source"
-        );
+        validate_sources(&self.sources)?;
         Span::new(self.start, self.end, 86_400_000)
     }
 }
@@ -393,6 +393,7 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
             minutes,
             sources,
         } => {
+            validate_sources(&sources)?;
             let end = at.unwrap_or_else(now);
             drafts::search(
                 &l,

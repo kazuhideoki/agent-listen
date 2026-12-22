@@ -49,8 +49,9 @@ pub fn send(l: &Layout, r: &Request) -> Result<Value> {
         .context("Start AgentListen.app to change recording or storage")?;
     socket.set_read_timeout(Some(Duration::from_secs(130)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-    serde_json::to_writer(&mut socket, r)?;
-    socket.write_all(b"\n")?;
+    let mut buf = serde_json::to_vec(r)?;
+    buf.push(b'\n');
+    socket.write_all(&buf)?;
     let v: Value = serde_json::from_reader(BufReader::new(socket).take(1024 * 1024))?;
     if let Some(error) = v["error"].as_str() {
         bail!("{error}")
@@ -293,12 +294,14 @@ impl Server {
                 let a = rows.iter().map(|r| r.span.start_ms).min().unwrap();
                 let b = rows.iter().map(|r| r.span.end_ms).max().unwrap();
                 self.confirm("archive",json!({"requested":span.iso(),"stored_chunks":Span{start_ms:a,end_ms:b}.iso(),"sources":sources}))?;
-                return store::archive(&self.layout, span, &sources);
+                return store::archive(&self.layout, span, &sources, rows);
             }
         }
         Ok(self.status())
     }
     fn respond(&mut self, mut s: UnixStream, awaiting_approval: bool) -> Result<()> {
+        // macOS can inherit the listener's nonblocking mode on accept.
+        s.set_nonblocking(false)?;
         s.set_read_timeout(Some(Duration::from_secs(2)))?;
         s.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut buf = String::new();
