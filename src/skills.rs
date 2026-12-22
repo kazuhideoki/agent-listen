@@ -26,7 +26,7 @@ impl Target {
         Ok(home()?.join(match self {
             Self::Agents => ".agents/skills",
             Self::Claude => ".claude/skills",
-            Self::Antigravity => ".gemini/antigravity/skills",
+            Self::Antigravity => ".gemini/config/skills",
         }))
     }
 }

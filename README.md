@@ -45,7 +45,7 @@ Run the install command for the harness you use, then start a fresh session. The
 | --- | --- | --- |
 | Codex and compatible agents | `agent-listen skill install` | `~/.agents/skills` |
 | Claude Code | `agent-listen skill install --target claude` | `~/.claude/skills` |
-| Antigravity | `agent-listen skill install --target antigravity` | `~/.gemini/antigravity/skills` |
+| [Antigravity App and CLI](https://antigravity.google/docs/customization-discovery/?tab=cli) | `agent-listen skill install --target antigravity` | `~/.gemini/config/skills` |
 
 The [listening skill](skills/agent-listen/SKILL.md) handles conversation questions. The [administration skill](skills/agent-listen-admin/SKILL.md) handles recording, storage and diagnostics.
 

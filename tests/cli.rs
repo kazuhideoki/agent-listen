@@ -190,6 +190,12 @@ fn a_path_symlink_resolves_resources_in_the_app() {
             .iter()
             .all(|s| s["state"] == "linked" && s["matches_build"] == false)
     );
+    run(&["skill", "install", "--target", "antigravity"]);
+    let shared = root.join(".gemini/config/skills/agent-listen-admin");
+    assert_eq!(
+        fs::read_link(shared).unwrap(),
+        contents.join("Resources/skills/agent-listen-admin")
+    );
     let original = contents.join("Resources/skills/agent-listen");
     assert_eq!(
         fs::read_link(root.join(".agents/skills/agent-listen")).unwrap(),
