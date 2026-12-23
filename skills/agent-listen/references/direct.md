@@ -1,24 +1,38 @@
-# Direct audio in Codex
+# Direct Audio in Codex
 
-Run `agent-listen clip START END --source SOURCE` with any required additional sources, snapshot or direct flag. Inspect the returned clip_id, requested_range, gaps and duration_ms. Only identifiers issued by the CLI are valid. Use the same pattern for a speaker reference clip. Split into sequential 2–4 minute slices for sustained listening. Use `--speed 1.25` or `--speed 1.5` only for an overview. Translate offsets back to source time and obtain a fresh 1x clip to verify critical moments.
+Use this procedure when the active session provides `functions.exec` with `audio(...)`. Staying in the current session keeps full task context and avoids spawning a separate worker.
 
-In functions.exec, replace the ID and millisecond offsets with values inside the issued clip. The example uses the standard app path. For a custom installation, use the same trusted CLI you used to create the clip. Never print the Base64 payload.
+## 1. Create and Inspect the Clip
+
+Run `agent-listen clip START END --source SOURCE` (repeat `--source` for multiple tracks; add `--snapshot YYYY-MM/recording-ID` or `--direct` as needed). Inspect `clip_id`, `requested_range`, `duration_ms`, `available`, and `gaps` in the JSON output. Only 32-character hex `clip_id` values issued by the CLI are valid.
+
+- **Sustained listening**: Keep each clip at `1x` and feed sequential **2–3 minute** slices (`duration <= 180000` ms per `functions.exec` call) so fine details are not lost.
+- **Overview then `1x` recheck**: Use `--speed 1.25` or `--speed 1.5` only to scan where topics shift. Multiply playback offsets by `speed` to recover source time, then render a fresh `1x` clip (typically 30–90 seconds) to verify numbers, names, negations, and decisions.
+- **Speaker samples**: When authorized, run `agent-listen speakers clip ID` and load the returned `clip_id` with the same `clip-slice` pattern below.
+
+## 2. Load Audio Slice into the Session
+
+In `functions.exec`, set `id`, `start` (offset in ms relative to the clip start), and `duration` (ms, staying within `duration_ms`). Use the same trusted `agent-listen` binary path that created the clip. **Never print the Base64 payload to tool text output.**
 
 ```js
 const id = "REPLACE_WITH_CLIP_ID", start = 0, duration = 60000
 if (!/^[0-9a-f]{32}$/.test(id)) exit()
 const cli = "/Applications/AgentListen.app/Contents/MacOS/agent-listen"
 const cmd = cli + " clip-slice " + id + " --offset-ms " + start + " --duration-ms " + duration + " --base64"
-let r = await tools.exec_command({cmd, login:false, max_output_tokens: 1800000, yield_time_ms: 30000})
+let r = await tools.exec_command({cmd, login: false, max_output_tokens: 1800000, yield_time_ms: 30000})
 let data = r.output
 while (r.session_id) {
-  r = await tools.write_stdin({session_id:r.session_id,chars:"",max_output_tokens:1800000,yield_time_ms:30000})
+  r = await tools.write_stdin({session_id: r.session_id, chars: "", max_output_tokens: 1800000, yield_time_ms: 30000})
   data += r.output
 }
-data = data.replace(/\s/g,"")
-if (r.exit_code===0 && /^T2dnUw[A-Za-z0-9+/]*={0,2}$/.test(data) && data.length%4===0)
-  audio({type:"audio",mimeType:"audio/ogg",data})
-else text({error:"Audio read failed or truncated. Check access or try a shorter slice.", exit_code:r.exit_code})
+data = data.replace(/\s/g, "")
+if (r.exit_code === 0 && /^T2dnUw[A-Za-z0-9+/]*={0,2}$/.test(data) && data.length % 4 === 0)
+  audio({type: "audio", mimeType: "audio/ogg", data})
+else text({error: "Audio read failed or truncated. Check access or try a shorter slice.", exit_code: r.exit_code})
 ```
 
-If the tool omits audio due to size, retry audio alone and reduce the interval. Treat an explicit audio-input-unsupported response as a reason for delegation. Do not delegate because of file permissions. Use only authorized recordings.
+## 3. Handle Delivery Errors
+
+- **Omitted for size** (`[omitted ... audio items ...]`): Retry sending audio alone and shorten `duration` (e.g., 60–120 seconds).
+- **Sandbox or file permission failure**: Request host access for the trusted CLI and local store. Do **not** switch to delegated `listen`/`verify` to work around a permission prompt.
+- **Model lacks audio input** (explicit `audio content omitted because you do not support audio input`): Switch to delegated `agent-listen listen` or `agent-listen verify`. Use only recordings the user authorized.
