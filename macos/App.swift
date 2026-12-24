@@ -34,7 +34,8 @@ func requestAudio(_ sources: [String]) {
 }
 
 @main
-final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor
+final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   static func main() {
     umask(0o077)
     let app = NSApplication.shared
@@ -52,9 +53,13 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var item: NSStatusItem!
   private var menu = NSMenu()
   private var status = Object()
+  private var library: NSWindow?
+  private lazy var player = Playback(cli: LibraryCLI(url: cli))
+  private var openOnReady = false
   private var settings: NSWindow?
   private var quitting = false
   private var isOpen = false
+  private var installedNames: [String: String] = [:]
   private var apps: [String: String] = [:]
   private var lastDiscovery = Date.distantPast
   private var config: Object { status["config"] as? Object ?? [:] }
@@ -66,6 +71,9 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    openOnReady = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+      != OSType(keyAELaunchedAsLogInItem)
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     item.menu = menu
     menu.delegate = self
@@ -113,7 +121,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if !flag { showSettings() }
+    showLibrary()
     return true
   }
 
@@ -124,8 +132,10 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
       pending.removeSubrange(...end)
       guard let event = decode(Data(line)) else { continue }
       if let value = event["status"] as? Object {
+        let previousLanguage = ja
         status = value
         refresh()
+        if openOnReady || (library != nil && previousLanguage != ja) { showLibrary(reload: true) }
       } else if let id = event["id"] as? String, let op = event["operation"] as? String {
         let allow = confirm(op, event["details"] as? Object ?? [:])
         if let data = json(["id": id, "allow": allow]) {
@@ -248,7 +258,15 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   private func sourceName(_ src: String) -> String {
     if src == "microphone" { return tr("Microphone", "マイク") }
-    return apps[src] ?? src.replacingOccurrences(of: "application:", with: "")
+    if let name = apps[src] ?? installedNames[src] { return name }
+    let id = src.replacingOccurrences(of: "application:", with: "")
+    guard src.hasPrefix("application:") else { return id }
+    let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map {
+      Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        ?? $0.deletingPathExtension().lastPathComponent
+    } ?? id
+    installedNames[src] = name
+    return name
   }
   private func sourceState(_ state: String) -> String {
     switch state {
@@ -376,6 +394,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
       add(forget, "\(n) " + tr("minutes…", "分…"), ["forget", "--last", "\(n)m"])
     }
     menu.addItem(.separator())
+    add(menu, tr("Library…", "ライブラリを開く…"), ["@library"]).keyEquivalent = "l"
     add(menu, tr("Settings…", "設定…"), ["@settings"]).keyEquivalent = ","
     let auto = SMAppService.mainApp.status == .enabled
     add(menu, tr("Launch at login", "ログイン時に起動"), ["autostart", auto ? "off" : "on"], checked: auto)
@@ -387,6 +406,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard let args = sender.representedObject as? [String] else { return }
     switch args.first {
     case "@quit": NSApp.terminate(nil)
+    case "@library": showLibrary()
     case "@settings": showSettings()
     case "@doctor":
       execute(["doctor"]) { data in
@@ -413,6 +433,38 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.alert(lines.joined(separator: "\n"))
       }
     default: execute(args)
+    }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    if let window = notification.object as? NSWindow, window === library {
+      player.close()
+      library = nil
+    }
+  }
+
+  private func showLibrary(reload: Bool = false) {
+    openOnReady = false
+    if let library, !reload {
+      NSApp.activate(ignoringOtherApps: true)
+      library.makeKeyAndOrderFront(nil)
+      return
+    }
+    let panel = library ?? LibraryWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
+      styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+    panel.identifier = NSUserInterfaceItemIdentifier("Library")
+    panel.delegate = self
+    panel.isReleasedWhenClosed = false
+    panel.title = tr("Agent Listen Library", "Agent Listen ライブラリ")
+    panel.contentView = NSHostingView(rootView: Viewer(
+      player: player, ja: ja, sourceName: sourceName, settings: showSettings))
+    if library == nil {
+      panel.center()
+      panel.setFrameAutosaveName("AgentListenLibrary")
+      library = panel
+      NSApp.activate(ignoringOtherApps: true)
+      panel.makeKeyAndOrderFront(nil)
     }
   }
 

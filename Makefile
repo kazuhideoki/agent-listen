@@ -21,7 +21,7 @@ build:
 	mkdir -p "$(BIN)" "$(RES)"
 	cp macos/Info.plist "$(APP)/Contents/"
 	cp target/$(PROFILE)/agent-listen "$(BIN)/"
-	$(SWIFT) $(OPT) macos/App.swift macos/Preferences.swift -o "$(BIN)/AgentListen"
+	$(SWIFT) $(OPT) macos/App.swift macos/Preferences.swift macos/Viewer.swift macos/Playback.swift -o "$(BIN)/AgentListen"
 	$(SWIFT) $(OPT) macos/Speech.swift -o "$(BIN)/agent-listen-speech"
 	ditto skills "$(RES)/skills"
 	cp LICENSE "$(RES)/"
@@ -40,7 +40,9 @@ check:
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
-	$(SWIFT) -typecheck macos/App.swift macos/Preferences.swift
+	$(SWIFT) -typecheck macos/App.swift macos/Preferences.swift macos/Viewer.swift macos/Playback.swift
+	$(SWIFT) macos/Viewer.swift macos/Playback.swift tests/ViewerChecks.swift -o target/viewer-checks
+	target/viewer-checks
 	$(SWIFT) -module-name LocalSpeech -typecheck macos/Speech.swift
 	xcrun swiftc -typecheck scripts/install.swift
 

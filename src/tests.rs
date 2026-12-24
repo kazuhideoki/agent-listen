@@ -446,3 +446,70 @@ fn clip_cleanup_recovers_after_an_interrupted_delete_or_missing_cache() -> Resul
     assert_eq!(store::stats(&l)?["chunks"], 0);
     Ok(())
 }
+
+#[test]
+fn viewer_reads_only_library_files_and_streams_bounded_windows() -> Result<()> {
+    use crate::viewer::{Action, run};
+    let (_dir, l) = fixture()?;
+    let t = now() - 2_000_000;
+    store::record(&l, "microphone", t, &tone(1000), true)?;
+    let span = w(t, t + 1_500_000);
+    let saved = archive_current(&l, span, &mic())?;
+    let id = saved["snapshot_id"].as_str().unwrap();
+    let month = l.notes.join("2026-12");
+    fs::create_dir_all(&month)?;
+    let body = format!("# Test\n- **snapshot_id**: `{id}`\n09:01:00 Test");
+    fs::write(month.join("linked.md"), &body)?;
+    for i in 0..21 {
+        fs::write(month.join(format!("{i}.md")), "plain")?;
+    }
+    symlink(l.speakers.join("names.json"), month.join("link.md"))?;
+    fs::write(l.speakers.join("names.json"), r#"{"a":"A","b":"B"}"#)?;
+    fs::write(l.speakers.join("a.wav"), audio::wav(&tone(1000))?)?;
+    // One malformed gap must not prevent Swift from decoding the other entries.
+    let mut broken = saved.clone();
+    let broken_id = format!("{}/recording-broken", &id[..7]);
+    broken["snapshot_id"] = json!(broken_id);
+    broken["gaps"] = json!([["microphone", 0, 1000]]);
+    let dir = l.snapshots.join(broken_id);
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("manifest.json"), serde_json::to_vec(&broken)?)?;
+    let result = run(&l, Action::List)?;
+    assert_eq!(result["skipped"], 1);
+    assert_eq!(result["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(result["notes"].as_array().unwrap().len(), 22);
+    assert!(
+        result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["snapshot"] == id)
+    );
+    assert_eq!(result["snapshots"][0]["snapshot_id"], id);
+    assert_eq!(result["speakers"][0]["seconds"], 1.0);
+    assert!(result["speakers"][1]["updated"].is_null());
+    assert_eq!(
+        run(
+            &l,
+            Action::Note {
+                file: "2026-12/linked.md".into()
+            }
+        )?,
+        body
+    );
+    for file in ["2026-12/link.md", "../speakers/names.json"] {
+        assert!(run(&l, Action::Note { file: file.into() }).is_err());
+    }
+    assert_eq!(
+        audio::pcm(&clip::preview(&l, id, w(t, t + 500))?)?.len(),
+        8000
+    );
+    assert_eq!(
+        audio::pcm(&clip::preview(&l, id, w(t + 1_400_000, t + 1_401_000))?)?,
+        vec![0; 16000]
+    );
+    assert!(clip::preview(&l, id, span).is_err());
+    assert!(clip::preview(&l, id, w(t - 1, t + 1)).is_err());
+    assert_eq!(fs::read_dir(l.clips())?.count(), 0);
+    Ok(())
+}

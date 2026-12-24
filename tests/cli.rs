@@ -229,3 +229,58 @@ fn a_path_symlink_resolves_resources_in_the_app() {
         original
     );
 }
+
+#[test]
+fn viewer_search_and_sample_use_separate_json_and_wav_outputs() {
+    let dir = TempDir::new_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let paths = ok(root, &["config", "show"])["paths"].clone();
+    let notes = Path::new(paths["notes"].as_str().unwrap()).join("2026-12");
+    let speakers = Path::new(paths["speakers"].as_str().unwrap());
+    ok(root, &["viewer", "list"]);
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("free.md"), "# 日本語\nTEST keyword").unwrap();
+    let mut search = cli(root, &["viewer", "search"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    search
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(r#""missing Ｋｅｙｗｏｒｄ""#.as_bytes())
+        .unwrap();
+    let result = search.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+        json!(["2026-12/free.md"])
+    );
+    fs::write(speakers.join("names.json"), r#"{"-id":"Test"}"#).unwrap();
+    let mut wav = hound::WavWriter::create(
+        speakers.join("-id.wav"),
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..1600 {
+        wav.write_sample(0i16).unwrap();
+    }
+    wav.finalize().unwrap();
+    let sample = cli(root, &["viewer", "speaker", "--", "-id"])
+        .output()
+        .unwrap();
+    assert!(sample.status.success());
+    assert_eq!(
+        hound::WavReader::new(std::io::Cursor::new(sample.stdout))
+            .unwrap()
+            .duration(),
+        1600
+    );
+    fails(root, &["viewer", "note", "../speakers/names.json"]);
+}

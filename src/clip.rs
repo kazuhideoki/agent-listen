@@ -87,65 +87,16 @@ pub fn render(
     } else {
         (l.recordings.clone(), sources.to_vec())
     };
-    let rows = store::chunks(&root, span, &selected)?;
-    let sources = if selected.is_empty() {
-        store::source_list(&rows)
-    } else {
-        selected
-    };
-    ensure!(
-        !sources.is_empty() && sources.len() <= 32,
-        "No finalized sources in range"
-    );
-    let mut mix = vec![0i32; span.duration() as usize * audio::PER_MS];
-    let mut gaps = vec![];
-    let mut available = vec![];
-    for src in &sources {
-        let mut used = vec![];
-        for row in rows.iter().filter(|r| &r.source == src) {
-            let Some(part) = row.span.intersection(span) else {
-                continue;
-            };
-            let parts = part.minus(&used);
-            if parts.is_empty() {
-                continue;
-            }
-            let Ok(samples) = row.samples(&root) else {
-                continue;
-            };
-            for s in parts {
-                let src_i = (s.start_ms - row.span.start_ms) as usize * audio::PER_MS;
-                let dest_i = (s.start_ms - span.start_ms) as usize * audio::PER_MS;
-                let n = s.duration() as usize * audio::PER_MS;
-                for (out, x) in mix[dest_i..dest_i + n]
-                    .iter_mut()
-                    .zip(&samples[src_i..src_i + n])
-                {
-                    *out += i32::from(*x)
-                }
-                used.push(s);
-            }
-        }
-        for g in span.minus(&used) {
-            gaps.push(json!([src, clock(g.start_ms), clock(g.end_ms)]))
-        }
-        available.extend(used);
-    }
+    let Mix {
+        samples,
+        sources,
+        gaps,
+        available,
+    } = mix(&root, span, selected)?;
     ensure!(
         !available.is_empty(),
         "No readable audio in the requested range"
     );
-    let peak = mix
-        .iter()
-        .map(|x| x.unsigned_abs())
-        .max()
-        .unwrap_or(0)
-        .max(32767);
-    let samples = mix
-        .into_iter()
-        .map(|v| v as f64 * 32767.0 / peak as f64)
-        .map(|s| s as i16)
-        .collect();
     issue(
         l,
         Clip {
@@ -169,6 +120,86 @@ pub fn render(
     )
 }
 
+struct Mix {
+    samples: Vec<i16>,
+    sources: Vec<String>,
+    gaps: Vec<Value>,
+    available: Vec<Span>,
+}
+
+// A viewer window can fall entirely inside a gap. Preserve the source timeline.
+pub fn preview(l: &Layout, id: &str, span: Span) -> Result<Vec<u8>> {
+    let _guard = lock(&l.run.join("data.lock"), false)?;
+    let (root, m) = store::snapshot(l, id)?;
+    Span::new(span.start_ms, span.end_ms, 120_000)?;
+    ensure!(m.span().contains(span), "Outside snapshot");
+    audio::wav(&mix(&root, span, m.sources)?.samples)
+}
+
+fn mix(root: &Path, span: Span, selected: Vec<String>) -> Result<Mix> {
+    let rows = store::chunks(root, span, &selected)?;
+    let sources = if selected.is_empty() {
+        store::source_list(&rows)
+    } else {
+        selected
+    };
+    ensure!(
+        !sources.is_empty() && sources.len() <= 32,
+        "No finalized sources in range"
+    );
+    let mut mix = vec![0i32; span.duration() as usize * audio::PER_MS];
+    let mut gaps = vec![];
+    let mut available = vec![];
+    for src in &sources {
+        let mut used = vec![];
+        for row in rows.iter().filter(|r| &r.source == src) {
+            let Some(part) = row.span.intersection(span) else {
+                continue;
+            };
+            let parts = part.minus(&used);
+            if parts.is_empty() {
+                continue;
+            }
+            let Ok(samples) = row.samples(root) else {
+                continue;
+            };
+            for s in parts {
+                let src_i = (s.start_ms - row.span.start_ms) as usize * audio::PER_MS;
+                let dest_i = (s.start_ms - span.start_ms) as usize * audio::PER_MS;
+                let n = s.duration() as usize * audio::PER_MS;
+                for (out, x) in mix[dest_i..dest_i + n]
+                    .iter_mut()
+                    .zip(&samples[src_i..src_i + n])
+                {
+                    *out += i32::from(*x)
+                }
+                used.push(s);
+            }
+        }
+        for g in span.minus(&used) {
+            gaps.push(json!([src, clock(g.start_ms), clock(g.end_ms)]))
+        }
+        available.extend(used);
+    }
+    let peak = mix
+        .iter()
+        .map(|x| x.unsigned_abs())
+        .max()
+        .unwrap_or(0)
+        .max(32767);
+    let samples = mix
+        .into_iter()
+        .map(|v| v as f64 * 32767.0 / peak as f64)
+        .map(|s| s as i16)
+        .collect();
+    Ok(Mix {
+        samples,
+        sources,
+        gaps,
+        available,
+    })
+}
+
 pub fn speakers(l: &Layout) -> Result<BTreeMap<String, String>> {
     let path = l.speakers.join("names.json");
     no_links(&path)?;
@@ -180,20 +211,7 @@ pub fn speakers(l: &Layout) -> Result<BTreeMap<String, String>> {
 }
 pub fn speaker(l: &Layout, id: &str) -> Result<Clip> {
     let _guard = lock(&l.run.join("data.lock"), false)?;
-    ensure!(
-        speakers(l)?.contains_key(id)
-            && !id.is_empty()
-            && !id.contains('/')
-            && !id.chars().any(char::is_control),
-        "Unknown speaker ID"
-    );
-    let path = l.speakers.join(format!("{id}.wav"));
-    no_links(&path)?;
-    let data = audio::load(&path)?;
-    ensure!(
-        data.len() <= audio::RATE as usize * 60,
-        "Reference must be at most 60 seconds"
-    );
+    let data = reference(l, id)?;
     issue(
         l,
         Clip {
@@ -324,4 +342,25 @@ fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
         fs::remove_dir(&path)?;
     }
     Ok(true)
+}
+
+pub fn reference_path(l: &Layout, id: &str) -> Result<PathBuf> {
+    ensure!(
+        !id.is_empty() && !id.contains('/') && !id.chars().any(char::is_control),
+        "Invalid speaker ID"
+    );
+    let path = l.speakers.join(format!("{id}.wav"));
+    no_links(&path)?;
+    Ok(path)
+}
+
+pub fn reference(l: &Layout, id: &str) -> Result<Vec<i16>> {
+    ensure!(speakers(l)?.contains_key(id), "Unknown speaker ID");
+    let path = reference_path(l, id)?;
+    let data = audio::load(&path)?;
+    ensure!(
+        data.len() <= audio::RATE as usize * 60,
+        "Reference must be at most 60 seconds"
+    );
+    Ok(data)
 }
