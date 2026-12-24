@@ -119,7 +119,14 @@ fn list(l: &Layout) -> Result<Value> {
             }
             match store::snapshot(l, &format!("{month}/{name}")) {
                 Ok((_, m))
-                    if m.start_ms >= 0 && m.end_ms > m.start_ms && m.end_ms < 253402214400000 =>
+                    if m.start_ms >= 0
+                        && m.end_ms > m.start_ms
+                        && m.end_ms < 253402214400000
+                        && m.gaps.iter().all(|gap| {
+                            gap.as_array().is_some_and(|fields| {
+                                fields.len() == 3 && fields.iter().all(Value::is_string)
+                            })
+                        }) =>
                 {
                     snapshots.push(m)
                 }

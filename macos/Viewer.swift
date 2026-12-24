@@ -4,8 +4,11 @@ import SwiftUI
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 private func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
-private func clockText(_ ms: Int) -> String {
-  date(ms).formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
+func clockText(_ ms: Int) -> String {
+  date(ms).formatted(
+    .verbatim(
+      "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
+      timeZone: .current, calendar: Calendar(identifier: .gregorian)))
 }
 private func length(_ seconds: Double) -> String {
   let n = Int(seconds)
@@ -30,7 +33,10 @@ struct Recording: Decodable, Identifiable {
     guard let first = archived_range.first, first.count >= 19,
       let base = Self.seconds(String(first.dropFirst(11).prefix(8))),
       let regex = try? NSRegularExpression(
-        pattern: #"(?<![0-9])([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?![0-9])"#)
+        // Only standalone clock times are anchors. ISO metadata may refer to another day or zone.
+        pattern:
+          #"(?<![0-9Tt])(?<![0-9]{4}-[0-9]{2}-[0-9]{2} )([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?![0-9]|(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2}(?!:)))"#
+      )
     else { return AttributedString(body) }
     for match in regex.matches(in: body, range: NSRange(location: 0, length: result.length)) {
       guard let time = Self.seconds((body as NSString).substring(with: match.range)) else {
@@ -115,7 +121,7 @@ struct Viewer: View {
   @ViewState private var library = Library()
   @ViewState private var page = Page.notes
   @ViewState private var query = ""
-  @ViewState private var results = (query: "", hits: Set<String>())
+  @ViewState private var results = (query: "", hits: Set<String>(), failed: false)
   @ViewState private var selection: String?
   @ViewState private var audioOnly = false
   @ViewState private var unlinked = false
@@ -183,6 +189,13 @@ struct Viewer: View {
           tr("Settings", "設定"))
       }.padding(12)
       Divider()
+      if page == .notes && results.failed {
+        Label(
+          tr(
+            "Full-text search failed. Showing metadata matches only.",
+            "本文を検索できないため、タイトルなどの一致のみ表示しています"), systemImage: "exclamationmark.triangle"
+        ).foregroundStyle(.orange).padding(6)
+      }
       if failed || library.skipped > 0 {
         Label(
           failed
@@ -209,10 +222,10 @@ struct Viewer: View {
       default: break
       }
     }
-    .overlay { if loading && library.notes.isEmpty { ProgressView() } }
+    .overlay { if loading { ProgressView() } }
     .onChange(of: page) {
       query = ""
-      results = ("", [])
+      results = ("", [], false)
       player.stopSample()
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
@@ -220,7 +233,6 @@ struct Viewer: View {
       if (event.object as? NSWindow)?.identifier?.rawValue == "Library" { revision += 1 }
     }
     .task(id: revision) {
-      loading = true
       do {
         var updated: Library = try await player.cli.decode(["list"])
         try Task.checkCancellation()
@@ -234,7 +246,7 @@ struct Viewer: View {
     .task(id: "\(revision)-\(page)-\(query)") {
       let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
       guard page == .notes, !term.isEmpty else {
-        results = ("", [])
+        results = ("", [], false)
         return
       }
       // Publish the filter and its full-text hits together so typing keeps the selection.
@@ -242,8 +254,10 @@ struct Viewer: View {
         try await Task.sleep(for: .milliseconds(200))
         let ids: [String] = try await player.cli.decode(["search"], query: term)
         try Task.checkCancellation()
-        results = (term, Set(ids))
-      } catch { if !Task.isCancelled { failed = true } }
+        results = (term, Set(ids), false)
+      } catch {
+        if !Task.isCancelled { results = (term, [], true) }
+      }
     }
     .onExitCommand {
       query = ""
@@ -454,6 +468,9 @@ private struct SampleButton: View {
   let ja: Bool
   var body: some View {
     let active = player.sampling == id
+    if player.failedSample == id {
+      Text(ja ? "試聴できません" : "Sample unavailable").foregroundStyle(.orange)
+    }
     Button {
       player.preview(id)
     } label: {

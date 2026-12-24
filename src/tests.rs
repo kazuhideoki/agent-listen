@@ -466,7 +466,17 @@ fn viewer_reads_only_library_files_and_streams_bounded_windows() -> Result<()> {
     symlink(l.speakers.join("names.json"), month.join("link.md"))?;
     fs::write(l.speakers.join("names.json"), r#"{"a":"A","b":"B"}"#)?;
     fs::write(l.speakers.join("a.wav"), audio::wav(&tone(1000))?)?;
+    // One malformed gap must not prevent Swift from decoding the other entries.
+    let mut broken = saved.clone();
+    let broken_id = format!("{}/recording-broken", &id[..7]);
+    broken["snapshot_id"] = json!(broken_id);
+    broken["gaps"] = json!([["microphone", 0, 1000]]);
+    let dir = l.snapshots.join(broken_id);
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("manifest.json"), serde_json::to_vec(&broken)?)?;
     let result = run(&l, Action::List)?;
+    assert_eq!(result["skipped"], 1);
+    assert_eq!(result["snapshots"].as_array().unwrap().len(), 1);
     assert_eq!(result["notes"].as_array().unwrap().len(), 22);
     assert!(
         result["notes"]

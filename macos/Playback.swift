@@ -14,11 +14,30 @@ struct LibraryCLI: Sendable {
     process.standardError = FileHandle.nullDevice
     let input = Pipe()
     process.standardInput = input
+    let request = try query.map { try JSONEncoder().encode($0) }
     try process.run()
-    if let query { try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(query)) }
-    try input.fileHandleForWriting.close()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
+    // Install cancellation after launch so even cancellation during run() sees a live child.
+    // Drain stdout before waiting, outside Swift's cooperative thread pool.
+    let data: Data = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          let writer = input.fileHandleForWriting
+          let result = Result<Data, Error> {
+            if let request {
+              _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+              try writer.write(contentsOf: request)
+            }
+            try writer.close()
+            return try pipe.fileHandleForReading.readToEnd() ?? Data()
+          }
+          if case .failure = result, process.isRunning { process.terminate() }
+          process.waitUntilExit()
+          continuation.resume(with: result)
+        }
+      }
+    } onCancel: {
+      if process.isRunning { process.terminate() }
+    }
     try Task.checkCancellation()
     guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
     return data
@@ -38,6 +57,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var playing = false
   @Published var sampling: String?
   @Published var failed = false
+  @Published var failedSample: String?
   @Published var speed: Float = 1 {
     didSet { current?.rate = speed }
   }
@@ -59,6 +79,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     current = nil
     next = nil
     recording = nil
+    failedSample = nil
     failed = false
   }
 
@@ -90,8 +111,8 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
   private func resume() {
     guard playing, sampling == nil, let current else { return }
     current.rate = speed
-    if !current.play() {
-      failed = true
+    failed = !current.play()
+    if failed {
       playing = false
     }
   }
@@ -158,7 +179,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     stopSample(resumeMeeting: false)
     current?.pause()
     sampling = id
-    failed = false
+    failedSample = nil
     audition = Task {
       do {
         let data = try await cli.read(["speaker", "--", id])
@@ -169,7 +190,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if !player.play() { throw CocoaError(.fileReadUnknown) }
       } catch {
         if !Task.isCancelled {
-          failed = true
+          failedSample = id
           stopSample()
         }
       }
@@ -188,6 +209,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor in
       if player === sample {
+        if !flag { failedSample = sampling }
         stopSample()
         return
       }

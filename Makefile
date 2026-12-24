@@ -41,6 +41,8 @@ check:
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
 	$(SWIFT) -typecheck macos/App.swift macos/Preferences.swift macos/Viewer.swift macos/Playback.swift
+	$(SWIFT) macos/Viewer.swift macos/Playback.swift tests/ViewerChecks.swift -o target/viewer-checks
+	target/viewer-checks
 	$(SWIFT) -module-name LocalSpeech -typecheck macos/Speech.swift
 	xcrun swiftc -typecheck scripts/install.swift
 
