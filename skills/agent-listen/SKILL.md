@@ -61,14 +61,16 @@ Reply in the user's language and anchor consequential points to timestamps. Clea
 
 Flag any recording gap or ambiguity that could change the user's decision.
 
-## 4. Archive Audio & Save Observations Selectively
+**Before sending your final reply** (including after a specific question, a meeting summary, or live monitoring with interim updates), apply Step 4 whenever you verified or summarized substantive conversation content. If a new or expanded archive needs approval, check natural meeting boundaries via `activity` (or term-less `find`) **before** emitting your reply, then end that same reply with the proposed start–end time, sources, and topic name, asking whether to save both the audio and timestamped notes. Do not wait for the user to ask about saving.
+
+## 4. Archive Audio & Save Observations
 
 Follow [observation.md](references/observation.md). Do **not** create permanent archives or notes when the user asked not to save, asked only where a term occurred, or when the search found no relevant discussion.
 
 - **Inside an existing archive**: Update the existing note in place with new timestamped observations and expanded `listened_ranges` without re-running `archive`. Keep conflicting hearings visible instead of silently overwriting earlier entries.
 - **New archive or wider range**:
-  1. Answer the user's question first. Check nearby `activity` (or term-less `find`) to locate natural meeting boundaries so unrelated adjacent talks stay out.
-  2. Propose the **start–end time, sources, and topic name** for approval (skip prompting only if the user already specified and authorized archiving that range).
+  1. Locate natural meeting boundaries first with nearby `activity` (or term-less `find`) so unrelated adjacent talks stay out.
+  2. Answer the user's request and, at the end of that same reply, propose the **start–end time, sources, and topic name** for approval (skip prompting only if the user already specified and authorized archiving that range).
   3. Once approved, run `agent-listen archive START END --source SOURCE...` (explicit `--source` required; max **3 hours**). macOS displays a native confirmation dialog showing the full overlapping chunks—if retaining adjacent audio in boundary chunks is inappropriate, do not archive.
   4. Write `<YYYY-MM-DD>-<topic-slug>.md` in the returned `month_dir`. Record `snapshot_id`, `archived_range`, `sources`, `coverage` (`complete` or `incomplete`), `gaps`, and actual `listened_ranges`. When `reused` is `true`, the snapshot may span a wider window than today's topic—note the specific discussion range as well.
 - **Expired audio fallback**: Only if original audio has already aged out and the user wants a draft-based record, prepare the folder with `agent-listen notes --init-month YYYY-MM` and explicitly mark the note unverified by audio.
