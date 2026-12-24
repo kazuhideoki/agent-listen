@@ -557,12 +557,12 @@ private struct SampleReview: View {
   let source: String
   let range: [String]
   let names: [String]
-  @State var name: String
+  @ViewState var name: String
   let finish: (String?) -> Void
-  @State private var position = 0.0
-  @State private var playing = false
-  @State private var previewed = false
-  @State private var failed = false
+  @ViewState private var position = 0.0
+  @ViewState private var playing = false
+  @ViewState private var previewed = false
+  @ViewState private var failed = false
   private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var duplicate: Bool {
     names.contains { $0.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }

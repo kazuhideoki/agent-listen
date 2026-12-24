@@ -286,29 +286,37 @@ pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result
 }
 
 pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
-    prune_matching(l, span, None)
+    prune_matching(l, span, None).map(|(removed, _)| removed)
 }
-pub fn purge_speaker(l: &Layout, id: &str) -> Result<usize> {
+pub fn purge_speaker(l: &Layout, id: &str) -> Result<(usize, usize)> {
     prune_matching(l, None, Some(id))
 }
-fn prune_matching(l: &Layout, span: Option<Span>, speaker: Option<&str>) -> Result<usize> {
+fn prune_matching(l: &Layout, span: Option<Span>, speaker: Option<&str>) -> Result<(usize, usize)> {
+    let mut unknown = 0;
     let mut count = 0;
     no_links(&l.clips())?;
     let entries = match fs::read_dir(l.clips()) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(e) => return Err(e.into()),
     };
     let mut result = Ok(());
     for entry in entries {
-        result = result
-            .and(prune_one(entry?, span, speaker).map(|removed| count += usize::from(removed)));
+        result = result.and(
+            prune_one(entry?, span, speaker, &mut unknown)
+                .map(|removed| count += usize::from(removed)),
+        );
     }
     result?;
-    Ok(count)
+    Ok((count, unknown))
 }
 
-fn prune_one(f: fs::DirEntry, span: Option<Span>, speaker: Option<&str>) -> Result<bool> {
+fn prune_one(
+    f: fs::DirEntry,
+    span: Option<Span>,
+    speaker: Option<&str>,
+    unknown: &mut usize,
+) -> Result<bool> {
     let name = f.file_name().to_string_lossy().into_owned();
     if !f.file_type()?.is_dir() || name.len() != 32 || !name.bytes().all(|c| c.is_ascii_hexdigit())
     {
@@ -316,11 +324,12 @@ fn prune_one(f: fs::DirEntry, span: Option<Span>, speaker: Option<&str>) -> Resu
     }
     let path = f.path();
     let should = match read_meta(&path) {
-        Ok(meta) if speaker.is_some() => meta.clip_id == name && meta.speaker.as_deref() == speaker,
-        Err(e) if speaker.is_some() => {
-            // Ignore unrelated directories without clip metadata.
-            if path.join("clip.json").try_exists()? {
-                return Err(e);
+        Ok(meta) if speaker.is_some() && meta.clip_id == name => meta.speaker.as_deref() == speaker,
+        _ if speaker.is_some() => {
+            // An unrelated corrupt entry cannot establish speaker ownership.
+            // Leave it untouched and report potential residual audio.
+            if path.join("audio.ogg").try_exists().unwrap_or(true) {
+                *unknown += 1;
             }
             false
         }

@@ -1,10 +1,13 @@
 use crate::{
     clip,
-    config::{Layout, atomic, lock, no_links},
+    config::{Layout, atomic, lock, no_links, private_dir},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::MetadataExt};
+use std::{
+    collections::BTreeMap, fs, io::Write, os::unix::fs::MetadataExt, path::PathBuf,
+    time::SystemTime,
+};
 use tempfile::NamedTempFile;
 
 pub fn valid_name(name: &str) -> bool {
@@ -27,62 +30,93 @@ fn reserve(l: &Layout, names: &BTreeMap<String, String>) -> Result<String> {
     loop {
         n = n.checked_add(1).context("Speaker IDs exhausted")?;
         let id = format!("speaker-{n:03}");
-        if !clip::reference_path(l, &id)?.try_exists()? {
+        if !clip::reference_path(l, &id)?.try_exists()? && !marker(l, &id)?.try_exists()? {
             atomic(&counter, n.to_string().as_bytes())?;
             return Ok(id);
         }
     }
 }
 
-// Under data.lock, names.json is the commit point. An interrupted mutation
-// may leave an unlisted WAV. Only unlink the exact inode we recorded.
-fn pending(l: &Layout, id: &str, name: &str, meta: &fs::Metadata) -> Result<()> {
-    atomic(
-        &l.speakers.join(".pending.json"),
-        &serde_json::to_vec(&(id, name, meta.dev(), meta.ino()))?,
-    )
+// The registry is the commit point. Each reference has an independent
+// cleanup record so a replaced or locked file cannot block other speakers.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pending {
+    id: String,
+    name: String,
+    inode: u64,
+    created: SystemTime,
 }
-type Pending = (String, String, u64, u64);
-fn read_pending(l: &Layout) -> Result<Option<Pending>> {
-    let marker = l.speakers.join(".pending.json");
-    no_links(&marker)?;
-    if !marker.try_exists()? {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::from_slice(&fs::read(marker)?)?))
+fn marker(l: &Layout, id: &str) -> Result<PathBuf> {
+    clip::reference_path(l, id)?;
+    let path = l.speakers.join(".pending").join(format!("{id}.ref"));
+    no_links(&path)?;
+    Ok(path)
+}
+pub(crate) fn pending(l: &Layout, id: &str, name: &str, meta: &fs::Metadata) -> Result<()> {
+    let path = marker(l, id)?;
+    private_dir(&l.speakers.join(".pending"))?;
+    let record = Pending {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        inode: meta.ino(),
+        created: meta.created()?,
+    };
+    atomic(&path, &serde_json::to_vec(&record)?)
+}
+fn read_pending(l: &Layout, id: &str) -> Result<Pending> {
+    let record: Pending = serde_json::from_slice(&fs::read(marker(l, id)?)?)?;
+    ensure!(record.id == id, "Speaker cleanup ID mismatch");
+    Ok(record)
 }
 pub fn removal_name(l: &Layout, id: &str) -> Result<String> {
     if let Some(name) = clip::speakers(l)?.remove(id) {
         return Ok(name);
     }
-    read_pending(l)?
-        .filter(|p| p.0 == id)
-        .map(|p| p.1)
-        .context("Unknown speaker ID")
+    Ok(read_pending(l, id).context("Unknown speaker ID")?.name)
 }
-fn recover(l: &Layout) -> Result<()> {
-    let Some((id, _, dev, ino)) = read_pending(l)? else {
-        return Ok(());
-    };
-    let path = clip::reference_path(l, &id)?;
-    if !clip::speakers(l)?.contains_key(&id) && path.try_exists()? {
+fn recover(l: &Layout, id: &str, listed: bool) -> Result<()> {
+    let record = read_pending(l, id)?;
+    let path = clip::reference_path(l, id)?;
+    if !listed && path.try_exists()? {
         let m = fs::symlink_metadata(&path)?;
         ensure!(
-            (m.dev(), m.ino()) == (dev, ino),
-            "Speaker file changed during recovery"
+            m.is_file() && m.ino() == record.inode && m.created()? == record.created,
+            "Speaker file changed during recovery; inspect {id} manually"
         );
         fs::remove_file(path).context("Speaker WAV cleanup failed; retry the operation")?;
     }
-    fs::remove_file(l.speakers.join(".pending.json"))?;
+    fs::remove_file(marker(l, id)?)?;
     Ok(())
+}
+fn retry_others(
+    l: &Layout,
+    names: &BTreeMap<String, String>,
+    except: Option<&str>,
+) -> Result<Vec<String>> {
+    let dir = l.speakers.join(".pending");
+    no_links(&dir)?;
+    let mut blocked = vec![];
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            if let Some(id) = file.to_str().and_then(|s| s.strip_suffix(".ref"))
+                && Some(id) != except
+                && recover(l, id, names.contains_key(id)).is_err()
+            {
+                blocked.push(id.to_owned());
+            }
+        }
+    }
+    Ok(blocked)
 }
 
 pub fn add(l: &Layout, name: &str, wav: &[u8]) -> Result<Value> {
     ensure!(valid_name(name), "Invalid display name");
     let name = name.trim();
     let _guard = lock(&l.run.join("data.lock"), true)?;
-    recover(l)?;
     let mut names = clip::speakers(l)?;
+    let blocked = retry_others(l, &names, None)?;
     let id = reserve(l, &names)?;
     let path = clip::reference_path(l, &id)?;
     let mut file = NamedTempFile::new_in(&l.speakers)?;
@@ -95,21 +129,22 @@ pub fn add(l: &Layout, name: &str, wav: &[u8]) -> Result<Value> {
         &l.speakers.join("names.json"),
         &serde_json::to_vec_pretty(&names)?,
     );
-    recover(l)?;
+    recover(l, &id, result.is_ok())?;
     result?;
-    Ok(json!({"id":id,"name":name}))
+    Ok(json!({"id":id,"name":name,"pending_cleanup":blocked}))
 }
 
 pub fn remove(l: &Layout, id: &str, name: &str) -> Result<Value> {
     let _guard = lock(&l.run.join("data.lock"), true)?;
     ensure!(removal_name(l, id)? == name, "Speaker changed; try again");
-    recover(l)?;
     let mut names = clip::speakers(l)?;
+    let blocked = retry_others(l, &names, Some(id))?;
     if names.remove(id).is_none() {
-        return Ok(json!({"removed":id,"recovered":true}));
+        recover(l, id, false)?;
+        return Ok(json!({"removed":id,"recovered":true,"pending_cleanup":blocked}));
     }
     let path = clip::reference_path(l, id)?;
-    let removed = clip::purge_speaker(l, id)?;
+    let (removed, unidentified) = clip::purge_speaker(l, id)?;
     if path.try_exists()? {
         let meta = fs::symlink_metadata(&path)?;
         ensure!(meta.is_file(), "Invalid speaker file");
@@ -119,6 +154,10 @@ pub fn remove(l: &Layout, id: &str, name: &str) -> Result<Value> {
         &l.speakers.join("names.json"),
         &serde_json::to_vec_pretty(&names)?,
     )?;
-    recover(l)?;
-    Ok(json!({"removed":id,"clips":removed}))
+    if marker(l, id)?.try_exists()? {
+        recover(l, id, false)?;
+    }
+    Ok(
+        json!({"removed":id,"clips":removed,"unidentified_clips":unidentified,"pending_cleanup":blocked}),
+    )
 }

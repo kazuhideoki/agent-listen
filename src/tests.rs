@@ -566,19 +566,41 @@ fn speaker_storage_preserves_existing_files_and_purges_only_matching_clips() -> 
 
 #[test]
 fn interrupted_speaker_removal_can_be_retried() -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let (_dir, l) = fixture()?;
     let path = l.speakers.join("old.wav");
     fs::write(&path, b"pending")?;
-    let m = path.metadata()?;
-    fs::write(
-        l.speakers.join(".pending.json"),
-        serde_json::to_vec(&("old", "name", m.dev(), m.ino()))?,
-    )?;
+    crate::speakers::pending(&l, "old", "name", &path.metadata()?)?;
     assert_eq!(
         crate::speakers::remove(&l, "old", "name")?["recovered"],
         true
     );
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn unrelated_cleanup_failures_do_not_block_speakers() -> Result<()> {
+    use crate::speakers;
+    let (_dir, l) = fixture()?;
+    let path = l.speakers.join("old.wav");
+    fs::write(&path, b"pending")?;
+    speakers::pending(&l, "old", "old name", &path.metadata()?)?;
+    fs::rename(&path, l.speakers.join("moved.wav"))?;
+    fs::write(&path, b"replacement")?;
+    assert!(speakers::remove(&l, "old", "old name").is_err());
+    let added = speakers::add(&l, "new", &audio::wav(&tone(5000))?)?;
+    assert_eq!(added["pending_cleanup"], json!(["old"]));
+    let id = added["id"].as_str().unwrap();
+    let clip = clip::speaker(&l, id)?;
+    let dir = clip::files(&l, &clip.clip_id)?;
+    fs::write(dir.join("clip.json"), "invalid")?;
+    let known = clip::speaker(&l, id)?;
+    let result = speakers::remove(&l, id, "new")?;
+    assert_eq!(result["pending_cleanup"], json!(["old"]));
+    assert_eq!(result["unidentified_clips"], 1);
+    assert_eq!(result["clips"], 1);
+    assert!(clip::slice(&l, &known.clip_id, 0, None).is_err());
+    assert!(dir.join("audio.ogg").exists());
+    assert_eq!(fs::read(path)?, b"replacement");
     Ok(())
 }
