@@ -48,6 +48,39 @@ fn field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+// An explicit field takes precedence over IDs mentioned elsewhere in a note.
+// Ambiguous references cannot safely be used for timestamp playback.
+fn snapshot_id(body: &str) -> Option<&str> {
+    let mut found = None;
+    for line in body.lines() {
+        let Some(value) = line
+            .trim_start_matches([' ', '\t', '-', '*', '`', '"', '|'])
+            .strip_prefix("snapshot_id")
+            .and_then(|rest| {
+                rest.trim_start_matches([' ', '*', '`', '"'])
+                    .strip_prefix([':', '：', '=', '|'])
+            })
+        else {
+            continue;
+        };
+        for token in
+            value.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '/' | '_' | '-'))
+        {
+            let Some((month, name)) = token.split_once('/') else {
+                continue;
+            };
+            if drafts::valid_month(month) && name.starts_with("recording-") && store::valid_id(name)
+            {
+                if found.is_some_and(|id| id != token) {
+                    return None;
+                }
+                found = Some(token);
+            }
+        }
+    }
+    found
+}
+
 fn note_time(body: &str) -> Option<i64> {
     ["archived_range", "requested_range"]
         .into_iter()
@@ -135,7 +168,7 @@ fn list(l: &Layout) -> Result<Value> {
         });
         notes.push(
             json!({"id":file,"title":title.chars().take(150).collect::<String>(),
-            "snapshot":field(&body,"snapshot_id"),"recorded":recorded,"modified":modified(&path)}),
+            "snapshot":snapshot_id(&body),"recorded":recorded,"modified":modified(&path)}),
         );
     }
     Ok(json!({"notes":notes,"snapshots":snapshots,"speakers":speakers,"skipped":skipped}))
@@ -165,11 +198,11 @@ pub fn run(l: &Layout, action: Action) -> Result<Value> {
         }
         Action::Search => {
             let term: String = serde_json::from_reader(io::stdin().lock().take(1024 * 1024))?;
-            let term = term.to_lowercase();
+            let terms: Vec<_> = term.split_whitespace().map(str::to_owned).collect();
             let _guard = guard()?;
             let mut hits = vec![];
             for path in drafts::note_paths(&l.notes)? {
-                if fs::read_to_string(&path).is_ok_and(|s| s.to_lowercase().contains(&term)) {
+                if fs::read_to_string(&path).is_ok_and(|s| drafts::matches(&s, &terms)) {
                     hits.push(path.strip_prefix(&l.notes)?.to_owned())
                 }
             }
@@ -183,4 +216,22 @@ pub fn run(l: &Layout, action: Action) -> Result<Value> {
     };
     io::stdout().write_all(&audio)?;
     Ok(Value::Null)
+}
+
+#[test]
+fn note_snapshot_requires_an_unambiguous_reference() {
+    let id = "2026-12/recording-abc123";
+    for body in [
+        format!("| snapshot_id | `{id}` |"),
+        format!("**snapshot_id**: {id} (reused)"),
+    ] {
+        assert_eq!(snapshot_id(&body), Some(id));
+    }
+    assert_eq!(
+        snapshot_id(&format!(
+            "snapshot_id: {id}\nsnapshot_id: 2026-12/recording-other"
+        )),
+        None
+    );
+    assert_eq!(snapshot_id(&format!("See {id} for comparison")), None);
 }

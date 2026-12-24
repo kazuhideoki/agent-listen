@@ -148,7 +148,7 @@ fn norm(s: &str) -> String {
         .filter(|c| !c.is_whitespace())
         .collect()
 }
-fn matches(text: &str, terms: &[String]) -> bool {
+pub fn matches(text: &str, terms: &[String]) -> bool {
     if terms.is_empty() {
         return true;
     }

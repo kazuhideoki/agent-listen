@@ -249,7 +249,7 @@ fn viewer_search_and_sample_use_separate_json_and_wav_outputs() {
         .stdin
         .take()
         .unwrap()
-        .write_all(br#""test keyword""#)
+        .write_all(r#""missing Ｋｅｙｗｏｒｄ""#.as_bytes())
         .unwrap();
     let result = search.wait_with_output().unwrap();
     assert!(result.status.success());

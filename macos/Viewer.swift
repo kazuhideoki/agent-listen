@@ -115,7 +115,7 @@ struct Viewer: View {
   @ViewState private var library = Library()
   @ViewState private var page = Page.notes
   @ViewState private var query = ""
-  @ViewState private var hits = Set<String>()
+  @ViewState private var results = (query: "", hits: Set<String>())
   @ViewState private var selection: String?
   @ViewState private var audioOnly = false
   @ViewState private var unlinked = false
@@ -125,17 +125,24 @@ struct Viewer: View {
   @FocusState private var searching: Bool
   private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
   private func matches(_ fields: String...) -> Bool {
-    query.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(query) }
+    let term = page == .notes ? results.query : query
+    let words = term.split(whereSeparator: { $0.isWhitespace })
+    return words.isEmpty
+      || words.contains { word in
+        fields.contains {
+          $0.range(of: String(word), options: [.caseInsensitive, .widthInsensitive]) != nil
+        }
+      }
   }
   private func sources(_ item: Recording) -> String {
     item.sources.map(sourceName).joined(separator: " · ")
   }
   private var notes: [Note] {
-    if !audioOnly && query.isEmpty { return library.notes }
+    if !audioOnly && results.query.isEmpty { return library.notes }
     return library.notes.filter { n in
       let item = n.snapshot.flatMap { library.recordings[$0] }
       return (!audioOnly || item != nil)
-        && (hits.contains(n.id)
+        && (results.hits.contains(n.id)
           || matches(
             n.label, n.id, item.map(sources) ?? "",
             date(library.time(n)).formatted(
@@ -191,7 +198,7 @@ struct Viewer: View {
         case .speakers: speakerPage
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      PlayerBar(player: player, ja: ja)
+      PlayerBar(player: player, ja: ja, searching: searching)
     }
     .frame(minWidth: 740, minHeight: 440)
     .onReceive(NotificationCenter.default.publisher(for: LibraryWindow.command)) { event in
@@ -205,7 +212,7 @@ struct Viewer: View {
     .overlay { if loading && library.notes.isEmpty { ProgressView() } }
     .onChange(of: page) {
       query = ""
-      hits = []
+      results = ("", [])
       player.stopSample()
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
@@ -225,13 +232,17 @@ struct Viewer: View {
       if !Task.isCancelled { loading = false }
     }
     .task(id: "\(revision)-\(page)-\(query)") {
-      hits = []
-      guard page == .notes, !query.isEmpty else { return }
+      let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard page == .notes, !term.isEmpty else {
+        results = ("", [])
+        return
+      }
+      // Publish the filter and its full-text hits together so typing keeps the selection.
       do {
         try await Task.sleep(for: .milliseconds(200))
-        let ids: [String] = try await player.cli.decode(["search"], query: query)
+        let ids: [String] = try await player.cli.decode(["search"], query: term)
         try Task.checkCancellation()
-        hits = Set(ids)
+        results = (term, Set(ids))
       } catch { if !Task.isCancelled { failed = true } }
     }
     .onExitCommand {
@@ -309,8 +320,8 @@ struct Viewer: View {
               .orange)
           }
         }
+        Divider()
       }
-      Divider()
       NoteBody(note: note, item: item, player: player, revision: revision, ja: ja)
     }.padding(18)
   }
@@ -456,6 +467,7 @@ private struct SampleButton: View {
 private struct PlayerBar: View {
   @ObservedObject var player: Playback
   let ja: Bool
+  let searching: Bool
   @ViewState private var dragging: Double?
   var body: some View {
     if player.failed {
@@ -478,7 +490,7 @@ private struct PlayerBar: View {
           player.toggle()
         } label: {
           Image(systemName: player.playing && player.sampling == nil ? "pause.fill" : "play.fill")
-        }.keyboardShortcut(.space, modifiers: [])
+        }.keyboardShortcut(searching ? nil : KeyboardShortcut(.space, modifiers: []))
         Button {
           player.seek(player.position + 5)
         } label: {

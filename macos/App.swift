@@ -59,6 +59,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
   private var settings: NSWindow?
   private var quitting = false
   private var isOpen = false
+  private var installedNames: [String: String] = [:]
   private var apps: [String: String] = [:]
   private var lastDiscovery = Date.distantPast
   private var config: Object { status["config"] as? Object ?? [:] }
@@ -257,7 +258,15 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
   }
   private func sourceName(_ src: String) -> String {
     if src == "microphone" { return tr("Microphone", "マイク") }
-    return apps[src] ?? src.replacingOccurrences(of: "application:", with: "")
+    if let name = apps[src] ?? installedNames[src] { return name }
+    let id = src.replacingOccurrences(of: "application:", with: "")
+    guard src.hasPrefix("application:") else { return id }
+    let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map {
+      Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        ?? $0.deletingPathExtension().lastPathComponent
+    } ?? id
+    installedNames[src] = name
+    return name
   }
   private func sourceState(_ state: String) -> String {
     switch state {
