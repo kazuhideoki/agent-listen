@@ -43,7 +43,7 @@ Open Agent Listen or choose **Library** from its menu bar icon. Launch at login 
 
 - **Notes** shows saved Markdown, including notes without audio. Click a clock time such as `09:03:21` to listen when the note identifies a saved recording with `snapshot_id` and the time falls within it.
 - **Saved audio** lists archives by recording end time. Filter for recordings without notes, seek, skip five seconds or change speed. Playback reads up to two minutes at a time and leaves no clip files.
-- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards.
+- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards. Ask the agent to [register a voice sample](docs/usage.md#optional-speaker-references) to hear the proposed audio and confirm its name on your Mac.
 
 Closing the library stops playback and leaves the recorder running in its previous state.
 

@@ -13,6 +13,7 @@ Agent Listen is a personal recorder. Only capture, retain and process conversati
 | Create a clip | A selected time range, sources, gaps and Ogg Opus audio | Private local cache |
 | Listen directly | Selected audio and any explicitly requested references | The active audio-capable session |
 | Delegate with `listen` or `verify` | Selected clip, timestamps, source IDs, chosen references, glossary and question | A separate Codex session using the configured model. The calling agent can read its returned observations. |
+| Register a speaker | A 5–20 second WAV and display name | Private app approval pipe, then the local speakers directory only after native confirmation |
 | Archive | Original overlapping recording chunks and a coverage manifest | Local snapshots directory |
 | Save a note | Text, timestamps, source and archive references | The configured notes directory, including any sync or version control you choose |
 
@@ -39,6 +40,7 @@ The parent checks successful matching commands, the Ogg prefix, reported ranges 
 - An archive stores whole source chunks and may include audio adjacent to the selected range. Playback through the CLI is limited to the manifest range. If retaining adjacent sound is inappropriate, decline the archive.
 - The app archives only the chunks listed when it requests approval. If recording is still in progress, later chunks can appear as gaps. Request a new archive after recording finishes to include them.
 - If a boundary chunk cannot be decoded, `forget` keeps that chunk to protect audio outside the requested interval and reports partial deletion. The other affected chunks, overlapping drafts and temporary clips are still processed. Check the error before assuming the interval is clear.
+- Speaker references persist independently of the original recording. Native confirmation for `speakers remove ID` deletes the name, reference WAV and identifiable reference clips in the current cache. It does not erase meeting audio, saved notes, previously shared material or copies at prior paths. Interrupted WAV cleanup is retried on the next speaker change.
 - Cached clips expire after seven days. Maintenance removes them when the app runs. The OS can clear the cache earlier. Changing directories leaves previous files outside the new cleanup schedule.
 - Deletion is logical removal. Backups, filesystem snapshots, running processes and copies made by other tools may persist. Uninstalling the application leaves its data intact.
 

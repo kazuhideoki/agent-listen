@@ -513,3 +513,72 @@ fn viewer_reads_only_library_files_and_streams_bounded_windows() -> Result<()> {
     assert_eq!(fs::read_dir(l.clips())?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn speaker_candidate_requires_one_active_complete_track() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let span = w(1000, 7000);
+    let sources: Vec<String> = vec!["microphone".into(), "application:com.example.Call".into()];
+    store::record(&l, &sources[0], 1000, &tone(6000), false)?;
+    assert!(clip::isolated(&l, span, &sources, None).is_err());
+    store::record(&l, &sources[1], 1000, &vec![0; 96000], false)?;
+    let (source, wav) = clip::isolated(&l, span, &sources, None)?;
+    assert_eq!(source, "microphone");
+    assert_eq!(audio::pcm(&wav)?.len(), 96000);
+    assert!(clip::isolated(&l, span, &sources[1..], None).is_err());
+    assert!(clip::isolated(&l, span, &[], None).is_err());
+    assert!(clip::isolated(&l, w(1000, 5999), &sources, None).is_err());
+    let saved = archive_current(&l, span, &mic())?;
+    let id = saved["snapshot_id"].as_str();
+    assert!(clip::isolated(&l, span, &sources, id).is_err());
+    assert_eq!(clip::isolated(&l, span, &mic(), id)?.1, wav);
+    for src in &sources {
+        store::record(&l, src, 7000, &tone(6000), false)?;
+    }
+    assert!(clip::isolated(&l, w(7000, 13000), &sources, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn speaker_storage_preserves_existing_files_and_purges_only_matching_clips() -> Result<()> {
+    use crate::speakers;
+    let (_dir, l) = fixture()?;
+    let wav = audio::wav(&tone(5000))?;
+    fs::write(l.speakers.join("speaker-001.wav"), b"unlisted")?;
+    assert!(speakers::add(&l, "  ", &wav).is_err());
+    let first = speakers::add(&l, " 田中 ", &wav)?;
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(id, "speaker-002");
+    assert_eq!(fs::read(l.speakers.join("speaker-002.wav"))?, wav);
+    speakers::add(&l, "Other", &wav)?;
+    let a = clip::speaker(&l, id)?;
+    let b = clip::speaker(&l, "speaker-003")?;
+    assert!(speakers::remove(&l, id, "Wrong").is_err());
+    assert_eq!(speakers::remove(&l, id, "田中")?["clips"], 1);
+    assert!(clip::slice(&l, &a.clip_id, 0, None).is_err());
+    assert!(clip::slice(&l, &b.clip_id, 0, None).is_ok());
+    assert!(!l.speakers.join("speaker-002.wav").exists());
+    assert_eq!(fs::read(l.speakers.join("speaker-001.wav"))?, b"unlisted");
+    speakers::remove(&l, "speaker-003", "Other")?;
+    assert_eq!(speakers::add(&l, "Next", &wav)?["id"], "speaker-004");
+    Ok(())
+}
+
+#[test]
+fn interrupted_speaker_removal_can_be_retried() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (_dir, l) = fixture()?;
+    let path = l.speakers.join("old.wav");
+    fs::write(&path, b"pending")?;
+    let m = path.metadata()?;
+    fs::write(
+        l.speakers.join(".pending.json"),
+        serde_json::to_vec(&("old", "name", m.dev(), m.ino()))?,
+    )?;
+    assert_eq!(
+        crate::speakers::remove(&l, "old", "name")?["recovered"],
+        true
+    );
+    assert!(!path.exists());
+    Ok(())
+}

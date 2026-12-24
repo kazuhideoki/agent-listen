@@ -35,6 +35,8 @@ struct Answer {
     heard: Vec<String>,
     limitations: String,
     markdown: String,
+    #[serde(default)]
+    speaker_candidates: Value,
 }
 
 fn read_span(command: &str, exe: &Path) -> Option<(String, Span)> {
@@ -152,11 +154,17 @@ fn worker(
     let schema = json!({
         "type":"object",
         "additionalProperties":false,
-        "required":["heard","limitations","markdown"],
+        "required":["heard","limitations","markdown","speaker_candidates"],
         "properties":{
             "heard":{"type":"array","items":{"type":"string"}},
             "limitations":{"type":"string"},
-            "markdown":{"type":"string"}
+            "markdown":{"type":"string"},
+            "speaker_candidates":{"type":"array","items":{
+                "type":"object","additionalProperties":false,
+                "required":["start_ms","end_ms","name","context"],
+                "properties":{"start_ms":{"type":"integer"},"end_ms":{"type":"integer"},
+                    "name":{"type":"string"},"context":{"type":"string"}}
+            }}
         }
     });
     fs::write(
@@ -191,6 +199,7 @@ if(p.exit_code===0 && /^T2dnUw[A-Za-z0-9+/]*={{0,2}}$/.test(data) && data.length
 else text("Audio read failed")
 
 Return schema JSON. heard is an array of relative millisecond intervals actually heard in the MEETING only, e.g. ["0-12000"]. If audio was not delivered use []. Report limitations or an empty string. markdown contains only the chronological observation body with absolute HH:MM:SS in the supplied time zone, written in the spoken language. Keep important wording in its original language.
+speaker_candidates: [] by default. Optionally report up to three clear 5–20 second solo speech intervals from substantive participants not matched to supplied references. Skip noise, overlap, brief acknowledgments and doubtful examples. Use start_ms and end_ms relative to the meeting clip, name only if supported by context (otherwise ""), and a short topic cue in context. Never infer registration status or add suggestions to markdown. Do not make extra reads for candidates.
 Input data
 {data}"#
     );
@@ -312,6 +321,36 @@ Input data
     Ok((answer, heard))
 }
 
+// Optional hints must never invalidate otherwise usable listening results.
+fn candidates(raw: &Value, original: Span, heard: &[Span]) -> Vec<Value> {
+    raw.as_array()
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(|item| {
+            let a = item["start_ms"].as_i64()?;
+            let b = item["end_ms"].as_i64()?;
+            let relative = Span::new(a, b, 20_000).ok()?;
+            if relative.duration() < 5000 || b > original.duration() {
+                return None;
+            }
+            let span = Span {
+                start_ms: original.start_ms + a,
+                end_ms: original.start_ms + b,
+            };
+            let name = item["name"].as_str()?;
+            let context = item["context"].as_str()?;
+            if !heard.iter().any(|s| s.contains(span))
+                || (!name.is_empty() && !crate::speakers::valid_name(name))
+                || context.len() > 600
+            {
+                return None;
+            }
+            Some(json!({"range":span.iso(),"name":name,"context":context}))
+        })
+        .collect()
+}
+
 pub fn run(l: &Layout, cfg: &Config, options: Listen, question: Option<String>) -> Result<Value> {
     ensure!(
         env::var_os("AGENT_LISTEN_WORKER").is_none(),
@@ -342,7 +381,8 @@ pub fn run(l: &Layout, cfg: &Config, options: Listen, question: Option<String>) 
     let partial = heard != [clip.span.unwrap()] || !clip.gaps.is_empty();
     let _guard = config::lock(&l.run.join("data.lock"), false)?;
     let file = clip::observation_path(l, &clip)?;
-    let meta = json!({
+    let hints = candidates(&answer.speaker_candidates, clip.span.unwrap(), &heard);
+    let mut meta = json!({
         "mode":if question.is_some(){"verify"}else{"listen"},
         "file":file,
         "clip_id":clip.clip_id,
@@ -376,12 +416,30 @@ pub fn run(l: &Layout, cfg: &Config, options: Listen, question: Option<String>) 
         )
         .as_bytes(),
     )?;
+    meta["speaker_candidates"] = json!(hints);
     Ok(meta)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_candidates_must_be_contained_in_actual_hearing() {
+        let original = Span::new(1000, 21000, 20000).unwrap();
+        let heard = Span::new(2000, 9000, 7000).unwrap();
+        let raw = json!([
+            {"start_ms":0,"end_ms":7000,"name":"","context":"outside"},
+            {"start_ms":1000,"end_ms":7000,"name":"A","context":"topic"},
+            {"start_ms":null}
+        ]);
+        let result = candidates(&raw, original, &[heard]);
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0]["range"],
+            json!(Span::new(2000, 8000, 6000).unwrap().iso())
+        );
+        assert!(candidates(&Value::Null, original, &[heard]).is_empty());
+    }
     #[test]
     fn accepts_only_matching_bounded_worker_reads() {
         let exe = Path::new("/Applications/Agent Listen.app/agent-listen");

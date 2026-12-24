@@ -136,9 +136,20 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         status = value
         refresh()
         if openOnReady || (library != nil && previousLanguage != ja) { showLibrary(reload: true) }
+      } else if event["event"] as? String == "speakers_changed" {
+        NotificationCenter.default.post(name: LibraryWindow.command, object: "r")
       } else if let id = event["id"] as? String, let op = event["operation"] as? String {
-        let allow = confirm(op, event["details"] as? Object ?? [:])
-        if let data = json(["id": id, "allow": allow]) {
+        let details = event["details"] as? Object ?? [:]
+        var reply: Object = ["id": id, "allow": false]
+        if op == "speaker_add" {
+          if let name = reviewSample(details) {
+            reply["name"] = name
+            reply["allow"] = true
+          }
+        } else {
+          reply["allow"] = confirm(op, details)
+        }
+        if let data = json(reply) {
           try? channel.fileHandleForWriting.write(contentsOf: data + Data([10]))
         }
       }
@@ -151,6 +162,41 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     NSApp.activate(ignoringOtherApps: true)
     alert.runModal()
   }
+  private func reviewSample(_ details: Object) -> String? {
+    guard let data = Data(base64Encoded: text(details["wav"])),
+      let audio = try? AVAudioPlayer(data: data), audio.prepareToPlay()
+    else { return nil }
+    player.stopSample(resumeMeeting: false)
+    let resume = player.playing
+    if resume { player.toggle() }
+    let window = LibraryWindow(
+      contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+    window.title = tr("Register a voice sample", "話者サンプルを登録")
+    window.isReleasedWhenClosed = false
+    var result: String?
+    let review = SampleReview(
+      audio: audio, ja: ja, source: sourceName(text(details["source"])),
+      range: details["range"] as? [String] ?? [], names: details["names"] as? [String] ?? [],
+      name: details["name"] as? String ?? ""
+    ) { name in
+      result = name
+      NSApp.stopModal()
+    }
+    let host = NSHostingView(rootView: review)
+    window.contentView = host
+    window.setContentSize(host.fittingSize)
+    window.center()
+    NSApp.activate(ignoringOtherApps: true)
+    let timer = Timer(timeInterval: 180, repeats: false) { _ in NSApp.abortModal() }
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    NSApp.runModal(for: window)
+    timer.invalidate()
+    audio.stop()
+    window.orderOut(nil)
+    if resume && !player.playing { player.toggle() }
+    return result
+  }
+
   private func confirm(_ op: String, _ d: Object) -> Bool {
     let a = NSAlert()
     var description = ""
@@ -188,6 +234,14 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
           "The selected audio and all overlapping drafts and temporary clips are removed. Permanent notes and snapshots are kept.",
           "指定した区間の録音と、重なる下書き・一時クリップの全体を削除します。保存済みスナップショットとノートは残ります。") + "\n"
         + tr("Overlapping snapshots kept", "残る関連スナップショット") + "  " + text(d["overlapping_snapshots"])
+    case "speaker_remove":
+      a.messageText = tr("Delete this speaker sample?", "話者サンプルを削除しますか？")
+      a.alertStyle = .warning
+      description =
+        text(d["name"]) + " (" + text(d["speaker"]) + ")\n"
+        + tr(
+          "The reference WAV and its cached clips will be deleted. Recordings and notes stay.",
+          "参照用 WAV とそのキャッシュを削除します。録音とメモは残ります。")
     case "archive":
       a.messageText = tr("Keep this original audio indefinitely?", "この音声を期限なしで保存しますか？")
       description =
@@ -201,8 +255,9 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     }
     a.informativeText = description
     a.addButton(withTitle: tr("Cancel", "キャンセル"))
-    let button = a.addButton(withTitle: op == "forget" ? tr("Delete", "削除") : tr("Allow", "許可"))
-    button.hasDestructiveAction = op == "forget"
+    let destructive = op == "forget" || op == "speaker_remove"
+    let button = a.addButton(withTitle: destructive ? tr("Delete", "削除") : tr("Allow", "許可"))
+    button.hasDestructiveAction = destructive
     NSApp.activate(ignoringOtherApps: true)
     let timer = Timer(timeInterval: 100, repeats: false) { _ in NSApp.abortModal() }
     RunLoop.main.add(timer, forMode: .modalPanel)
@@ -493,5 +548,94 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     settings = panel
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
+  }
+}
+
+private struct SampleReview: View {
+  let audio: AVAudioPlayer
+  let ja: Bool
+  let source: String
+  let range: [String]
+  let names: [String]
+  @State var name: String
+  let finish: (String?) -> Void
+  @State private var position = 0.0
+  @State private var playing = false
+  @State private var previewed = false
+  @State private var failed = false
+  private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var duplicate: Bool {
+    names.contains { $0.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Label(source, systemImage: "waveform").font(.headline)
+      Text(range.joined(separator: " – ")).font(.caption.monospacedDigit()).foregroundStyle(
+        .secondary)
+      HStack {
+        Button {
+          if playing {
+            audio.pause()
+          } else {
+            if position >= audio.duration { position = 0 }
+            audio.currentTime = position
+            failed = !audio.play()
+            previewed = !failed
+          }
+          playing = audio.isPlaying
+        } label: {
+          Label(
+            playing ? (ja ? "一時停止" : "Pause") : (ja ? "試聴" : "Play"),
+            systemImage: playing ? "pause.fill" : "play.fill")
+        }
+        Slider(
+          value: Binding(
+            get: { position },
+            set: {
+              position = $0
+              audio.currentTime = $0
+            }),
+          in: 0...audio.duration
+        )
+        .accessibilityLabel(ja ? "再生位置" : "Position")
+        Text(String(format: "%.1f / %.1f s", position, audio.duration)).monospacedDigit()
+      }
+      .onReceive(Timer.publish(every: 0.1, on: .main, in: .modalPanel).autoconnect()) { _ in
+        if playing {
+          playing = audio.isPlaying
+          position = playing ? audio.currentTime : audio.duration
+        }
+      }
+      TextField(ja ? "表示名" : "Display name", text: $name).textFieldStyle(.roundedBorder)
+      Group {
+        if failed {
+          Text(ja ? "再生できませんでした" : "Playback failed").foregroundStyle(.red)
+        } else if duplicate {
+          Text(
+            ja
+              ? "同じ名前が登録済みです。別の話者として追加します。"
+              : "This name exists. Saving will add a separate speaker."
+          ).foregroundStyle(.orange)
+        } else {
+          Text(ja ? "試聴して、話者と音質を確認してください。" : "Play the sample to check the voice and quality.")
+        }
+      }.font(.callout).frame(height: 24)
+      Text(
+        ja
+          ? "この音声を話者の参照用に無期限で保存します。保存の許可がある場合のみ登録してください。"
+          : "This reference is kept indefinitely. Register only if you have permission to keep this voice sample."
+      )
+      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Spacer()
+        Button(ja ? "キャンセル" : "Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
+        Button(ja ? "登録する" : "Register") { finish(trimmed) }
+          .buttonStyle(.borderedProminent)
+          .disabled(
+            !previewed || trimmed.isEmpty || trimmed.unicodeScalars.count > 100
+              || trimmed.rangeOfCharacter(from: .controlCharacters) != nil)
+      }
+    }.padding(22).frame(width: 500).fixedSize()
   }
 }

@@ -286,6 +286,12 @@ pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result
 }
 
 pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
+    prune_matching(l, span, None)
+}
+pub fn purge_speaker(l: &Layout, id: &str) -> Result<usize> {
+    prune_matching(l, None, Some(id))
+}
+fn prune_matching(l: &Layout, span: Option<Span>, speaker: Option<&str>) -> Result<usize> {
     let mut count = 0;
     no_links(&l.clips())?;
     let entries = match fs::read_dir(l.clips()) {
@@ -295,13 +301,14 @@ pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
     };
     let mut result = Ok(());
     for entry in entries {
-        result = result.and(prune_one(entry?, span).map(|removed| count += usize::from(removed)));
+        result = result
+            .and(prune_one(entry?, span, speaker).map(|removed| count += usize::from(removed)));
     }
     result?;
     Ok(count)
 }
 
-fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
+fn prune_one(f: fs::DirEntry, span: Option<Span>, speaker: Option<&str>) -> Result<bool> {
     let name = f.file_name().to_string_lossy().into_owned();
     if !f.file_type()?.is_dir() || name.len() != 32 || !name.bytes().all(|c| c.is_ascii_hexdigit())
     {
@@ -309,6 +316,14 @@ fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
     }
     let path = f.path();
     let should = match read_meta(&path) {
+        Ok(meta) if speaker.is_some() => meta.clip_id == name && meta.speaker.as_deref() == speaker,
+        Err(e) if speaker.is_some() => {
+            // Ignore unrelated directories without clip metadata.
+            if path.join("clip.json").try_exists()? {
+                return Err(e);
+            }
+            false
+        }
         Ok(meta) if meta.clip_id == name => {
             now() - meta.created_ms >= 604800000
                 || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
@@ -363,4 +378,41 @@ pub fn reference(l: &Layout, id: &str) -> Result<Vec<i16>> {
         "Reference must be at most 60 seconds"
     );
     Ok(data)
+}
+
+// Analyze only explicitly authorized tracks. Activity groups used for search
+// bridge minutes of silence and cannot establish isolation on this timescale.
+pub fn isolated(
+    l: &Layout,
+    span: Span,
+    sources: &[String],
+    snapshot: Option<&str>,
+) -> Result<(String, Vec<u8>)> {
+    Span::new(span.start_ms, span.end_ms, 20_000)?;
+    ensure!(
+        span.duration() >= 5000 && !sources.is_empty(),
+        "Specify 5–20 seconds and at least one --source"
+    );
+    crate::validate_sources(sources)?;
+    let _guard = lock(&l.run.join("data.lock"), false)?;
+    let root = if let Some(id) = snapshot {
+        let (root, m) = store::snapshot(l, id)?;
+        ensure!(
+            m.span().contains(span) && sources.iter().all(|s| m.sources.contains(s)),
+            "Outside snapshot range or sources"
+        );
+        root
+    } else {
+        l.recordings.clone()
+    };
+    let mut selected = None;
+    for source in sources {
+        let track = mix(&root, span, vec![source.clone()])?;
+        ensure!(track.gaps.is_empty(), "Missing or unreadable audio");
+        if !audio::activity(&track.samples).is_empty() {
+            ensure!(selected.is_none(), "Multiple active sources");
+            selected = Some((source.clone(), audio::wav(&track.samples)?));
+        }
+    }
+    selected.context("No active source")
 }
