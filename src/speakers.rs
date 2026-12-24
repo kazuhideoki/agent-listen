@@ -129,9 +129,20 @@ pub fn add(l: &Layout, name: &str, wav: &[u8]) -> Result<Value> {
         &l.speakers.join("names.json"),
         &serde_json::to_vec_pretty(&names)?,
     );
-    recover(l, &id, result.is_ok())?;
-    result?;
-    Ok(json!({"id":id,"name":name,"pending_cleanup":blocked}))
+    if let Err(error) = result {
+        recover(l, &id, false)?;
+        return Err(error);
+    }
+    Ok(registered(l, &id, name, blocked))
+}
+
+// The name is already visible. Never turn a cleanup warning into an
+// invitation to register the same sample twice.
+fn registered(l: &Layout, id: &str, name: &str, mut blocked: Vec<String>) -> Value {
+    if recover(l, id, true).is_err() {
+        blocked.push(id.to_owned());
+    }
+    json!({"id":id,"name":name,"pending_cleanup":blocked})
 }
 
 pub fn remove(l: &Layout, id: &str, name: &str) -> Result<Value> {
@@ -160,4 +171,18 @@ pub fn remove(l: &Layout, id: &str, name: &str) -> Result<Value> {
     Ok(
         json!({"removed":id,"clips":removed,"unidentified_clips":unidentified,"pending_cleanup":blocked}),
     )
+}
+
+#[test]
+fn committed_registration_reports_cleanup_failure_without_losing_id() -> Result<()> {
+    let (_dir, l) = crate::tests::fixture()?;
+    let id = "speaker-001";
+    // A directory in place of the marker makes cleanup fail even as root.
+    fs::create_dir_all(marker(&l, id)?)?;
+    let result = registered(&l, id, "Test", vec![]);
+    assert_eq!(
+        result,
+        json!({"id":id,"name":"Test","pending_cleanup":[id]})
+    );
+    Ok(())
 }

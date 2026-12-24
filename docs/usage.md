@@ -57,7 +57,7 @@ Use the same explicit sources as the original listening. Both `check` and `add` 
 
 With AgentListen.app running, `add` opens a three-minute Mac review window. Play the exact WAV, check for noise or overlapping speech, and enter or correct the display name (`--name` is optional). Cancel to discard it. Register keeps it indefinitely under an automatically allocated ID. A duplicate name creates a separate entry. Preview saved samples in Library → Speakers.
 
-Removal asks for separate confirmation and clears the reference and its identifiable cached speaker clips from the current directories. Recordings, archives and notes remain. If cleanup fails, retry removal with the same ID. A nonempty `pending_cleanup` lists other reference IDs still needing cleanup. A positive `unidentified_clips` means cached audio with damaged metadata was left in place because ownership could not be verified. Existing `speakers/names.json` entries and permitted PCM WAV files up to 60 seconds continue to work.
+Removal asks for separate confirmation and clears the reference and its identifiable cached speaker clips from the current directories. Recordings, archives and notes remain. If cleanup fails, retry removal with the same ID. A nonempty `pending_cleanup` lists reference IDs still needing cleanup. If the newly registered ID is listed, registration succeeded and only its cleanup marker remains. Do not register it again. A positive `unidentified_clips` means cached audio with damaged metadata was left in place because ownership could not be verified. Existing `speakers/names.json` entries and permitted PCM WAV files up to 60 seconds continue to work.
 
 ## Operate the recorder
 

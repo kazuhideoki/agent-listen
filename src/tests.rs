@@ -13,7 +13,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-fn fixture() -> Result<(TempDir, Layout)> {
+pub(crate) fn fixture() -> Result<(TempDir, Layout)> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let l = Layout {

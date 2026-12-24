@@ -329,16 +329,17 @@ impl Server {
                     &self.layout,
                     decision["name"].as_str().context("Missing name")?,
                     &wav,
-                )?;
-                emit(&json!({"event":"speakers_changed"}))?;
-                return Ok(result);
+                );
+                let _ = emit(&json!({"event":"speakers_changed"}));
+                return result;
             }
             Request::SpeakerRemove { id } => {
                 let name = speakers::removal_name(&self.layout, &id)?;
                 self.confirm("speaker_remove", json!({"speaker":id,"name":name}))?;
-                let result = speakers::remove(&self.layout, &id, &name)?;
-                emit(&json!({"event":"speakers_changed"}))?;
-                return Ok(result);
+                let result = speakers::remove(&self.layout, &id, &name);
+                // The registry may already have changed even if unlink failed.
+                let _ = emit(&json!({"event":"speakers_changed"}));
+                return result;
             }
             Request::Archive { span, sources } => {
                 Span::new(span.start_ms, span.end_ms, 10800000)?;
