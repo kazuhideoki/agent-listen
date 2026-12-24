@@ -45,7 +45,19 @@ Replay within the archived range with `clip START END --snapshot YYYY-MM/recordi
 
 `speakers list` returns the authorized local inventory. `speakers clip ID` issues a reference clip. For a delegated check, use only the few relevant IDs. A worker sees the selected identifiers and audio. State the basis for any attribution and flag ambiguity.
 
-The first release supports existing references. Store a JSON object such as `{"voice-a":"Sample speaker"}` in `speakers/names.json`. Put a permitted PCM WAV of up to 60 seconds at `speakers/voice-a.wav`. Choose short samples containing a single voice. There is no enrollment UI, background identification or speaker embedding store.
+After saving a note or archive, the agent may offer one clear 5–20 second speaking turn. You can also request registration directly. A suggested name is tentative. No background matching or voice embedding database is involved.
+
+```sh
+agent-listen speakers check START END --source microphone --source application:com.example.Call
+agent-listen speakers add START END --source microphone --source application:com.example.Call --name 'Suggested name'
+agent-listen speakers remove speaker-001
+```
+
+Use the same explicit sources as the original listening. Both `check` and `add` accept `--snapshot ID` for saved recordings. The check reads only the selected interval, requires full coverage and selects a single track without saving a sample. A single faint 100 ms block on one other track is tolerated only with a clearly stronger main track. Repeated or louder interference disqualifies the candidate. A call track may contain multiple voices. Check the sound yourself.
+
+With AgentListen.app running, `add` opens a three-minute Mac review window. Play the exact WAV, check for noise or overlapping speech, and enter or correct the display name (`--name` is optional). Cancel to discard it. Register keeps it indefinitely under an automatically allocated ID. A duplicate name creates a separate entry. Preview saved samples in Library → Speakers.
+
+Removal asks for separate confirmation and clears the reference and its identifiable cached speaker clips from the current directories. Recordings, archives and notes remain. If cleanup fails, retry removal with the same ID. A nonempty `pending_cleanup` lists reference IDs still needing cleanup. If the newly registered ID is listed, registration succeeded and only its cleanup marker remains. Do not register it again. A positive `unidentified_clips` means cached audio with damaged metadata was left in place because ownership could not be verified. Existing `speakers/names.json` entries and permitted PCM WAV files up to 60 seconds continue to work.
 
 ## Operate the recorder
 

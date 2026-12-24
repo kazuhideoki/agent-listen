@@ -116,10 +116,45 @@ pub fn speed(input: Vec<i16>, speed: f64) -> Result<Vec<i16>> {
     Ok(out)
 }
 
+const ACTIVITY_RMS: i64 = 90;
+fn above(block: &[i16], rms: i64) -> bool {
+    block.iter().map(|&x| (x as i64).pow(2)).sum::<i64>() > block.len() as i64 * rms * rms
+}
+
+// Discard one faint secondary block only when a sustained signal on a
+// different track exceeds its upper RMS bound by at least 20 dB.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Signal {
+    Quiet,
+    FaintTransient,
+    Active,
+    Sustained,
+}
+pub fn reference_signal(samples: &[i16]) -> Signal {
+    let mut active = 0;
+    let mut strong = 0;
+    let mut faint = true;
+    for block in samples.chunks(100 * PER_MS) {
+        if above(block, ACTIVITY_RMS) {
+            active += 1;
+            faint &= !above(block, 2 * ACTIVITY_RMS);
+            if above(block, 20 * ACTIVITY_RMS) {
+                strong += block.len();
+            }
+        }
+    }
+    match active {
+        0 => Signal::Quiet,
+        1 if faint => Signal::FaintTransient,
+        _ if strong >= 1000 * PER_MS => Signal::Sustained,
+        _ => Signal::Active,
+    }
+}
+
 pub fn activity(samples: &[i16]) -> Vec<(i64, i64)> {
     let mut spans: Vec<(i64, i64)> = vec![];
     for (i, block) in samples.chunks(1600).enumerate() {
-        if block.iter().map(|&x| (x as i64).pow(2)).sum::<i64>() > block.len() as i64 * 90 * 90 {
+        if above(block, ACTIVITY_RMS) {
             let start = i as i64 * 100;
             let end = start + (block.len() / PER_MS) as i64;
             if let Some(last) = spans.last_mut()

@@ -1,7 +1,8 @@
 use crate::{
     capture::Capture,
+    clip,
     config::{self, Config, Layout},
-    drafts, store,
+    drafts, speakers, store,
     time::{Span, clock, now},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -38,6 +39,15 @@ pub enum Request {
         span: Span,
         sources: Vec<String>,
     },
+    SpeakerAdd {
+        span: Span,
+        sources: Vec<String>,
+        snapshot: Option<String>,
+        name: Option<String>,
+    },
+    SpeakerRemove {
+        id: String,
+    },
     Retry,
     Autostart {
         enabled: bool,
@@ -47,7 +57,12 @@ pub enum Request {
 pub fn send(l: &Layout, r: &Request) -> Result<Value> {
     let mut socket = UnixStream::connect(l.socket())
         .context("Start AgentListen.app to change recording or storage")?;
-    socket.set_read_timeout(Some(Duration::from_secs(130)))?;
+    let timeout = if matches!(r, Request::SpeakerAdd { .. }) {
+        210
+    } else {
+        130
+    };
+    socket.set_read_timeout(Some(Duration::from_secs(timeout)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut buf = serde_json::to_vec(r)?;
     buf.push(b'\n');
@@ -134,11 +149,15 @@ impl Server {
         Ok(())
     }
     fn confirm(&mut self, operation: &str, details: Value) -> Result<()> {
+        self.decision(operation, details).map(|_| ())
+    }
+    fn decision(&mut self, operation: &str, details: Value) -> Result<Value> {
         let id = store::id();
         emit(&json!({"event":"approval","id":id,"operation":operation,"details":details}))?;
         let start = Instant::now();
         let sequence = self.pause_sequence;
-        while let Some(timeout) = Duration::from_secs(110).checked_sub(start.elapsed()) {
+        let limit = if operation == "speaker_add" { 190 } else { 110 };
+        while let Some(timeout) = Duration::from_secs(limit).checked_sub(start.elapsed()) {
             // A dialog must never hold up a privacy pause or a status check.
             if let Ok((stream, _)) = self.listener.accept() {
                 let _ = self.respond(stream, true);
@@ -153,7 +172,7 @@ impl Server {
                         operation != "resume" || sequence == self.pause_sequence,
                         "A newer pause superseded this request"
                     );
-                    return Ok(());
+                    return Ok(v);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 _ => continue,
@@ -281,6 +300,45 @@ impl Server {
                     self.capture.start(&self.layout, &self.cfg)
                 }
                 self.start_asr();
+                return result;
+            }
+            Request::SpeakerAdd {
+                span,
+                sources,
+                snapshot,
+                name,
+            } => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                ensure!(
+                    name.as_deref().is_none_or(speakers::valid_name),
+                    "Invalid suggested name"
+                );
+                let (source, wav) =
+                    clip::isolated(&self.layout, span, &sources, snapshot.as_deref())?;
+                let names = clip::speakers(&self.layout)?;
+                // The private child pipe carries the preview. Never send it to the CLI.
+                let details = json!({
+                    "source": source,
+                    "range": span.iso(),
+                    "name": name,
+                    "names": names.values().collect::<Vec<_>>(),
+                    "wav": STANDARD.encode(&wav)
+                });
+                let decision = self.decision("speaker_add", details)?;
+                let result = speakers::add(
+                    &self.layout,
+                    decision["name"].as_str().context("Missing name")?,
+                    &wav,
+                );
+                let _ = emit(&json!({"event":"speakers_changed"}));
+                return result;
+            }
+            Request::SpeakerRemove { id } => {
+                let name = speakers::removal_name(&self.layout, &id)?;
+                self.confirm("speaker_remove", json!({"speaker":id,"name":name}))?;
+                let result = speakers::remove(&self.layout, &id, &name);
+                // The registry may already have changed even if unlink failed.
+                let _ = emit(&json!({"event":"speakers_changed"}));
                 return result;
             }
             Request::Archive { span, sources } => {

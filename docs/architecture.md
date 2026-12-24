@@ -32,6 +32,7 @@ flowchart LR
 | [Storage](../src/store.rs) and [codec](../src/codec.rs) | SQLite indexes, Opus files, gaps, expiration, precise deletion and snapshot publication |
 | [Speech helper](../macos/Speech.swift) and [draft queue](../src/drafts.rs) | On-device transcription with per-chunk retries, timed search and Markdown discovery |
 | [Clip renderer](../src/clip.rs) | Source selection, mixing, missing intervals, temporary IDs and bounded slices |
+| [Speaker references](../src/speakers.rs) | Stable ID allocation, approved reference writes and retryable cleanup |
 | [Listener](../src/listener.rs) | Separate session, scoped reads, reported range checks and cached observations |
 
 The app launches the bundled CLI as a child service. A user-only socket handles control operations. The parent answers confirmation requests over the child's standard input. Closing the pipe ends capture. Search, clip creation, snapshot playback and model delegation access files directly and work after the app quits. Model calls still require the relevant model service.
@@ -68,3 +69,11 @@ SQLite uses `PRAGMA user_version = 1`. The app rejects unsupported versions. Sna
 An audio-capable harness follows the [direct procedure](../skills/agent-listen/references/direct.md). Text-only harnesses request a worker. The parent renders normal-speed audio and prepares only the chosen references. It treats the question and spelling hints as untrusted data. The worker returns chronological observations and relative millisecond ranges. The parent reconciles these with successful reads and writes an absolute-time note in the clip cache.
 
 The worker currently expects Codex CLI JSON events and an audio-capable model. A different model must support the same audio input and event contract. The listening skill owns routing and follow-up decisions. The [administration skill](../skills/agent-listen-admin/SKILL.md) owns configuration and capture changes.
+
+## Speaker registration
+
+Worker hints are limited to verified hearing and returned separately from saved observations. The listening skill checks candidates against the allowed tracks before suggesting one. Both `speakers check` and the service handling `speakers add` decode the requested tracks independently at normal speed. Missing coverage, silence or multiple active tracks reject the sample. The sole exception is a single secondary block of up to 100 ms at RMS above 90 and at most 180 when the main track exceeds RMS 1800 for at least one second in total. The secondary audio is never mixed in. Signal thresholds cannot identify individual voices.
+
+The service releases its read lock before sending the in-memory WAV through the private app pipe. The review lasts up to 180 seconds, with 190 seconds for the service decision and 210 seconds for the caller. Only the confirmed display name returns with the approval ID. The service then takes the exclusive data lock and saves the exact bytes reviewed. Library stays read-only.
+
+Within the speakers directory, `.sequence` reserves IDs and `names.json` determines visibility. A new WAV is published without replacement before adding the name. Removal clears matching cached clips and drops the name before unlinking the WAV. The next mutation reconciles an interrupted change using independent `.pending/<id>.ref` files, checking ID, creation time and inode before removing an unlisted file.

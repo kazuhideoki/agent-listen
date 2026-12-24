@@ -8,6 +8,7 @@ mod control;
 mod drafts;
 mod listener;
 mod skills;
+mod speakers;
 mod store;
 mod tap;
 mod time;
@@ -142,7 +143,7 @@ enum Cmd {
         #[arg(long)]
         init_month: Option<String>,
     },
-    /// List optional references or issue a reference clip.
+    /// Check, register, remove or listen to speaker references.
     Speakers {
         #[command(subcommand)]
         action: Speakers,
@@ -150,8 +151,30 @@ enum Cmd {
 }
 #[derive(Subcommand)]
 enum Speakers {
+    /// Check an isolated 5–20 second sample without saving or playing it.
+    Check {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long)]
+        snapshot: Option<String>,
+    },
+    /// Preview and name a sample on this Mac before saving.
+    Add {
+        #[command(flatten)]
+        window: Window,
+        #[arg(long)]
+        snapshot: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Delete a reference and its issued clips after confirmation.
+    Remove {
+        id: String,
+    },
     List,
-    Clip { id: String },
+    Clip {
+        id: String,
+    },
 }
 #[derive(Subcommand)]
 enum Sources {
@@ -433,6 +456,24 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
             }
         }
         Cmd::Speakers { action } => match action {
+            Speakers::Check { window, snapshot } => {
+                let span = window.span()?;
+                let (source, _) = clip::isolated(&l, span, &window.sources, snapshot.as_deref())?;
+                Ok(
+                    json!({"range":span.iso(),"source":source,"sources":window.sources,"snapshot_id":snapshot}),
+                )
+            }
+            Speakers::Add {
+                window,
+                snapshot,
+                name,
+            } => request(Request::SpeakerAdd {
+                span: window.span()?,
+                sources: window.sources,
+                snapshot,
+                name,
+            }),
+            Speakers::Remove { id } => request(Request::SpeakerRemove { id }),
             Speakers::List => Ok(json!(clip::speakers(&l)?)),
             Speakers::Clip { id } => Ok(json!(clip::speaker(&l, &id)?)),
         },

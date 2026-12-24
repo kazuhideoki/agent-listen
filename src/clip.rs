@@ -286,22 +286,37 @@ pub fn slice(l: &Layout, id: &str, offset: i64, duration: Option<i64>) -> Result
 }
 
 pub fn prune(l: &Layout, span: Option<Span>) -> Result<usize> {
+    prune_matching(l, span, None).map(|(removed, _)| removed)
+}
+pub fn purge_speaker(l: &Layout, id: &str) -> Result<(usize, usize)> {
+    prune_matching(l, None, Some(id))
+}
+fn prune_matching(l: &Layout, span: Option<Span>, speaker: Option<&str>) -> Result<(usize, usize)> {
+    let mut unknown = 0;
     let mut count = 0;
     no_links(&l.clips())?;
     let entries = match fs::read_dir(l.clips()) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(e) => return Err(e.into()),
     };
     let mut result = Ok(());
     for entry in entries {
-        result = result.and(prune_one(entry?, span).map(|removed| count += usize::from(removed)));
+        result = result.and(
+            prune_one(entry?, span, speaker, &mut unknown)
+                .map(|removed| count += usize::from(removed)),
+        );
     }
     result?;
-    Ok(count)
+    Ok((count, unknown))
 }
 
-fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
+fn prune_one(
+    f: fs::DirEntry,
+    span: Option<Span>,
+    speaker: Option<&str>,
+    unknown: &mut usize,
+) -> Result<bool> {
     let name = f.file_name().to_string_lossy().into_owned();
     if !f.file_type()?.is_dir() || name.len() != 32 || !name.bytes().all(|c| c.is_ascii_hexdigit())
     {
@@ -309,6 +324,15 @@ fn prune_one(f: fs::DirEntry, span: Option<Span>) -> Result<bool> {
     }
     let path = f.path();
     let should = match read_meta(&path) {
+        Ok(meta) if speaker.is_some() && meta.clip_id == name => meta.speaker.as_deref() == speaker,
+        _ if speaker.is_some() => {
+            // An unrelated corrupt entry cannot establish speaker ownership.
+            // Leave it untouched and report potential residual audio.
+            if path.join("audio.ogg").try_exists().unwrap_or(true) {
+                *unknown += 1;
+            }
+            false
+        }
         Ok(meta) if meta.clip_id == name => {
             now() - meta.created_ms >= 604800000
                 || span.is_some_and(|s| meta.span.is_some_and(|other| s.overlaps(other)))
@@ -363,4 +387,55 @@ pub fn reference(l: &Layout, id: &str) -> Result<Vec<i16>> {
         "Reference must be at most 60 seconds"
     );
     Ok(data)
+}
+
+// Analyze only explicitly authorized tracks. Activity groups used for search
+// bridge minutes of silence and cannot establish isolation on this timescale.
+pub fn isolated(
+    l: &Layout,
+    span: Span,
+    sources: &[String],
+    snapshot: Option<&str>,
+) -> Result<(String, Vec<u8>)> {
+    Span::new(span.start_ms, span.end_ms, 20_000)?;
+    ensure!(
+        span.duration() >= 5000 && !sources.is_empty(),
+        "Specify 5–20 seconds and at least one --source"
+    );
+    crate::validate_sources(sources)?;
+    let _guard = lock(&l.run.join("data.lock"), false)?;
+    let root = if let Some(id) = snapshot {
+        let (root, m) = store::snapshot(l, id)?;
+        ensure!(
+            m.span().contains(span) && sources.iter().all(|s| m.sources.contains(s)),
+            "Outside snapshot range or sources"
+        );
+        root
+    } else {
+        l.recordings.clone()
+    };
+    use audio::Signal;
+    let mut selected = None;
+    let mut transient = false;
+    for source in sources {
+        let track = mix(&root, span, vec![source.clone()])?;
+        ensure!(track.gaps.is_empty(), "Missing or unreadable audio");
+        match audio::reference_signal(&track.samples) {
+            Signal::Quiet => (),
+            Signal::FaintTransient => {
+                ensure!(!transient, "Multiple faint sources");
+                transient = true;
+            }
+            signal => {
+                ensure!(selected.is_none(), "Multiple active sources");
+                selected = Some((source, signal, track.samples));
+            }
+        }
+    }
+    let (source, signal, samples) = selected.context("No clear active source")?;
+    ensure!(
+        !transient || signal == Signal::Sustained,
+        "Ambiguous secondary source"
+    );
+    Ok((source.clone(), audio::wav(&samples)?))
 }

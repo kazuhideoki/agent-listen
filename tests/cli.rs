@@ -284,3 +284,110 @@ fn viewer_search_and_sample_use_separate_json_and_wav_outputs() {
     );
     fails(root, &["viewer", "note", "../speakers/names.json"]);
 }
+
+#[test]
+fn enrollment_requires_native_approval_and_uses_reviewed_bytes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = TempDir::new_in("/private/tmp").unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("config.toml"),
+        "sources=[]\ntranscription=false\n",
+    )
+    .unwrap();
+    let paths = ok(root, &["config", "show"])["paths"].clone();
+    let audio = Path::new(paths["recordings"].as_str().unwrap());
+    let speakers = Path::new(paths["speakers"].as_str().unwrap());
+    let mut server = cli(root, &["serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(server.stdout.take().unwrap())
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(&s.unwrap()).unwrap());
+    assert_eq!(events.next().unwrap()["status"]["state"], "paused");
+    let start = chrono::Utc::now().timestamp_millis() - 10000;
+    let end = start + 5000;
+    let path = audio.join("test.wav");
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..80000 {
+        writer.write_sample(500i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    rusqlite::Connection::open(audio.join("index.sqlite3")).unwrap().execute("INSERT INTO chunks(id,source,start_ms,end_ms,file,bytes) VALUES('test','microphone',?,?,'test.wav',?)",rusqlite::params![start,end,path.metadata().unwrap().len()]).unwrap();
+    let mut args = [
+        "speakers",
+        "check",
+        &start.to_string(),
+        &end.to_string(),
+        "--source",
+        "microphone",
+    ];
+    assert_eq!(ok(root, &args)["source"], "microphone");
+    assert_eq!(ok(root, &["speakers", "list"]), json!({}));
+    args[1] = "add";
+    for allow in [false, true] {
+        let child = cli(root, &args)
+            .args(["--name", "Tentative"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ask = events.find(|v| v["event"] == "approval").unwrap();
+        assert_eq!(ask["operation"], "speaker_add");
+        assert_eq!(ask["details"]["name"], "Tentative");
+        assert_eq!(ok(root, &["pause"])["state"], "paused");
+        let reviewed = STANDARD
+            .decode(ask["details"]["wav"].as_str().unwrap())
+            .unwrap();
+        if allow {
+            fs::remove_file(&path).unwrap();
+        }
+        writeln!(
+            server.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"id":ask["id"],"allow":allow,"name":"確定"})
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), allow);
+        if !allow {
+            assert_eq!(fs::read_dir(speakers).unwrap().count(), 0);
+        } else {
+            assert_eq!(
+                fs::read(speakers.join("speaker-001.wav")).unwrap(),
+                reviewed
+            );
+            assert_eq!(ok(root, &["speakers", "list"])["speaker-001"], "確定");
+        }
+    }
+    for allow in [false, true] {
+        let mut child = cli(root, &["speakers", "remove", "speaker-001"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ask = events.find(|v| v["event"] == "approval").unwrap();
+        assert_eq!(ask["operation"], "speaker_remove");
+        writeln!(
+            server.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"id":ask["id"],"allow":allow})
+        )
+        .unwrap();
+        assert_eq!(child.wait().unwrap().success(), allow);
+        assert_eq!(speakers.join("speaker-001.wav").exists(), !allow);
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+}

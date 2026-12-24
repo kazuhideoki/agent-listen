@@ -13,7 +13,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-fn fixture() -> Result<(TempDir, Layout)> {
+pub(crate) fn fixture() -> Result<(TempDir, Layout)> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let l = Layout {
@@ -511,5 +511,137 @@ fn viewer_reads_only_library_files_and_streams_bounded_windows() -> Result<()> {
     assert!(clip::preview(&l, id, span).is_err());
     assert!(clip::preview(&l, id, w(t - 1, t + 1)).is_err());
     assert_eq!(fs::read_dir(l.clips())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn speaker_candidate_requires_one_active_complete_track() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let span = w(1000, 7000);
+    let sources: Vec<String> = vec!["microphone".into(), "application:com.example.Call".into()];
+    store::record(&l, &sources[0], 1000, &tone(6000), false)?;
+    assert!(clip::isolated(&l, span, &sources, None).is_err());
+    store::record(&l, &sources[1], 1000, &vec![0; 96000], false)?;
+    let (source, wav) = clip::isolated(&l, span, &sources, None)?;
+    assert_eq!(source, "microphone");
+    assert_eq!(audio::pcm(&wav)?.len(), 96000);
+    assert!(clip::isolated(&l, span, &sources[1..], None).is_err());
+    assert!(clip::isolated(&l, span, &[], None).is_err());
+    assert!(clip::isolated(&l, w(1000, 5999), &sources, None).is_err());
+    let saved = archive_current(&l, span, &mic())?;
+    let id = saved["snapshot_id"].as_str();
+    assert!(clip::isolated(&l, span, &sources, id).is_err());
+    assert_eq!(clip::isolated(&l, span, &mic(), id)?.1, wav);
+    for src in &sources {
+        store::record(&l, src, 7000, &tone(6000), false)?;
+    }
+    assert!(clip::isolated(&l, w(7000, 13000), &sources, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn speaker_storage_preserves_existing_files_and_purges_only_matching_clips() -> Result<()> {
+    use crate::speakers;
+    let (_dir, l) = fixture()?;
+    let wav = audio::wav(&tone(5000))?;
+    fs::write(l.speakers.join("speaker-001.wav"), b"unlisted")?;
+    assert!(speakers::add(&l, "  ", &wav).is_err());
+    let first = speakers::add(&l, " 田中 ", &wav)?;
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(id, "speaker-002");
+    assert_eq!(fs::read(l.speakers.join("speaker-002.wav"))?, wav);
+    speakers::add(&l, "Other", &wav)?;
+    let a = clip::speaker(&l, id)?;
+    let b = clip::speaker(&l, "speaker-003")?;
+    assert!(speakers::remove(&l, id, "Wrong").is_err());
+    assert_eq!(speakers::remove(&l, id, "田中")?["clips"], 1);
+    assert!(clip::slice(&l, &a.clip_id, 0, None).is_err());
+    assert!(clip::slice(&l, &b.clip_id, 0, None).is_ok());
+    assert!(!l.speakers.join("speaker-002.wav").exists());
+    assert_eq!(fs::read(l.speakers.join("speaker-001.wav"))?, b"unlisted");
+    speakers::remove(&l, "speaker-003", "Other")?;
+    assert_eq!(speakers::add(&l, "Next", &wav)?["id"], "speaker-004");
+    Ok(())
+}
+
+#[test]
+fn interrupted_speaker_removal_can_be_retried() -> Result<()> {
+    let (_dir, l) = fixture()?;
+    let path = l.speakers.join("old.wav");
+    fs::write(&path, b"pending")?;
+    crate::speakers::pending(&l, "old", "name", &path.metadata()?)?;
+    assert_eq!(
+        crate::speakers::remove(&l, "old", "name")?["recovered"],
+        true
+    );
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn unrelated_cleanup_failures_do_not_block_speakers() -> Result<()> {
+    use crate::speakers;
+    let (_dir, l) = fixture()?;
+    let path = l.speakers.join("old.wav");
+    fs::write(&path, b"pending")?;
+    speakers::pending(&l, "old", "old name", &path.metadata()?)?;
+    fs::rename(&path, l.speakers.join("moved.wav"))?;
+    fs::write(&path, b"replacement")?;
+    assert!(speakers::remove(&l, "old", "old name").is_err());
+    let added = speakers::add(&l, "new", &audio::wav(&tone(5000))?)?;
+    assert_eq!(added["pending_cleanup"], json!(["old"]));
+    let id = added["id"].as_str().unwrap();
+    let clip = clip::speaker(&l, id)?;
+    let dir = clip::files(&l, &clip.clip_id)?;
+    fs::write(dir.join("clip.json"), "invalid")?;
+    let known = clip::speaker(&l, id)?;
+    let result = speakers::remove(&l, id, "new")?;
+    assert_eq!(result["pending_cleanup"], json!(["old"]));
+    assert_eq!(result["unidentified_clips"], 1);
+    assert_eq!(result["clips"], 1);
+    assert!(clip::slice(&l, &known.clip_id, 0, None).is_err());
+    assert!(dir.join("audio.ogg").exists());
+    assert_eq!(fs::read(path)?, b"replacement");
+    Ok(())
+}
+
+#[test]
+fn reference_transient_thresholds_and_single_track_output() -> Result<()> {
+    use audio::{Signal, reference_signal};
+    assert_eq!(reference_signal(&[90; 1600]), Signal::Quiet);
+    assert_eq!(reference_signal(&[180; 1600]), Signal::FaintTransient);
+    assert_eq!(reference_signal(&[181; 1600]), Signal::Active);
+    assert_eq!(reference_signal(&[100; 3200]), Signal::Active);
+    assert_eq!(reference_signal(&[1800; 16000]), Signal::Active);
+    assert_eq!(reference_signal(&[1801; 15999]), Signal::Active);
+    assert_eq!(reference_signal(&[1801; 16000]), Signal::Sustained);
+    let (_dir, l) = fixture()?;
+    let span = w(1000, 6000);
+    let app = "application:com.example.Call";
+    let mut noise = vec![0; 80000];
+    for (out, sample) in noise[320..1280].iter_mut().zip(tone(60)) {
+        *out = sample / 32;
+    }
+    store::record(&l, "microphone", 1000, &noise, false)?;
+    store::record(&l, app, 1000, &tone(5000), false)?;
+    let rows = store::chunks(&l.recordings, span, &mic())?;
+    assert_eq!(
+        reference_signal(&rows[0].samples(&l.recordings)?),
+        Signal::FaintTransient
+    );
+    let expected = clip::isolated(&l, span, &[app.into()], None)?;
+    let mut both = vec!["microphone".to_string(), app.into()];
+    assert_eq!(clip::isolated(&l, span, &both, None)?, expected);
+    both.reverse();
+    assert_eq!(clip::isolated(&l, span, &both, None)?, expected);
+    store::record(
+        &l,
+        "application:quiet",
+        1000,
+        &tone(5000).iter().map(|x| x / 10).collect::<Vec<_>>(),
+        false,
+    )?;
+    both[0] = "application:quiet".into();
+    assert!(clip::isolated(&l, span, &both, None).is_err());
     Ok(())
 }
