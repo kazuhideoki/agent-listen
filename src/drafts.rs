@@ -155,7 +155,7 @@ fn matches(text: &str, terms: &[String]) -> bool {
     let t = norm(text);
     terms.iter().any(|term| t.contains(&norm(term)))
 }
-pub fn notes(root: &Path, terms: &[String]) -> Result<Vec<Value>> {
+pub fn note_paths(root: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut paths = vec![];
     for month in fs::read_dir(root)? {
         let month = month?;
@@ -177,6 +177,10 @@ pub fn notes(root: &Path, terms: &[String]) -> Result<Vec<Value>> {
         }
     }
     paths.sort();
+    Ok(paths)
+}
+pub fn notes(root: &Path, terms: &[String]) -> Result<Vec<Value>> {
+    let paths = note_paths(root)?;
     let mut results = vec![];
     for p in paths.into_iter().rev() {
         if let Ok(text) = fs::read_to_string(&p)
@@ -191,7 +195,7 @@ pub fn notes(root: &Path, terms: &[String]) -> Result<Vec<Value>> {
     }
     Ok(results)
 }
-fn valid_month(s: &str) -> bool {
+pub fn valid_month(s: &str) -> bool {
     s.len() == 7 && chrono::NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d").is_ok()
 }
 pub fn month(l: &Layout, s: &str) -> Result<Value> {

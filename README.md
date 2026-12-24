@@ -37,6 +37,16 @@ agent-listen doctor
 
 Keep `~/.local/bin` on the PATH used by your agent. If the link already exists, check `command -v agent-listen` before making changes.
 
+### Browse the library
+
+Open Agent Listen or choose **Library** from its menu bar icon. Launch at login keeps the window closed. Use **⌘F** to search the current tab, **⌘R** to refresh and **⌘,** for Settings.
+
+- **Notes** shows saved Markdown, including notes without audio. Click a clock time such as `09:03:21` to listen when the note identifies a saved recording with `snapshot_id` and the time falls within it.
+- **Saved audio** lists archives by recording end time. Filter for recordings without notes, seek, skip five seconds or change speed. Playback reads up to two minutes at a time and leaves no clip files.
+- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards.
+
+Closing the library stops playback and leaves the recorder running in its previous state.
+
 ### Connect an agent
 
 Run the install command for the harness you use, then start a fresh session. The links point to the two skills bundled inside the app and follow app updates.

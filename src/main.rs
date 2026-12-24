@@ -11,6 +11,7 @@ mod skills;
 mod store;
 mod tap;
 mod time;
+mod viewer;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -46,6 +47,11 @@ struct Cli {
 enum Cmd {
     #[command(hide = true)]
     Serve,
+    #[command(hide = true)]
+    Viewer {
+        #[command(subcommand)]
+        action: viewer::Action,
+    },
     /// Manage the two bundled skill links. Existing unrelated files are preserved.
     Skill {
         #[arg(long, value_enum, global = true, default_value = "agents")]
@@ -380,6 +386,7 @@ fn run(cmd: Cmd, cfg: Config, l: Layout) -> Result<Value> {
         l.init()?;
     }
     match cmd {
+        Cmd::Viewer { action } => viewer::run(&l, action),
         Cmd::Listen(options) => listener::run(&l, &cfg, options, None),
         Cmd::Verify { options, question } => listener::run(&l, &cfg, options, Some(question)),
         Cmd::Storage => Ok(

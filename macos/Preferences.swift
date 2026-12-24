@@ -5,8 +5,8 @@ struct Preferences: View {
   let paths: Object
   let ja: Bool
   let finish: (Object?) -> Void
-  @State private var values: [String: String]
-  @State private var page = 0
+  @ViewState private var values: [String: String]
+  @ViewState private var page = 0
   private let keys = ["data", "recordings", "drafts", "snapshots", "notes", "speakers", "cache"]
   init(current: Object, paths: Object, ja: Bool, finish: @escaping (Object?) -> Void) {
     self.current = current
