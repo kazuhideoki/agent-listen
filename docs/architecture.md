@@ -72,7 +72,7 @@ The worker currently expects Codex CLI JSON events and an audio-capable model. A
 
 ## Speaker registration
 
-Worker hints are limited to verified hearing and returned separately from saved observations. The listening skill checks candidates against the allowed tracks before suggesting one. Both `speakers check` and the service handling `speakers add` decode the requested tracks independently at normal speed. Missing coverage, silence or more than one active track reject the sample. Signal thresholds cannot identify individual voices.
+Worker hints are limited to verified hearing and returned separately from saved observations. The listening skill checks candidates against the allowed tracks before suggesting one. Both `speakers check` and the service handling `speakers add` decode the requested tracks independently at normal speed. Missing coverage, silence or multiple active tracks reject the sample. The sole exception is a single secondary block of up to 100 ms at RMS above 90 and at most 180 when the main track exceeds RMS 1800 for at least one second in total. The secondary audio is never mixed in. Signal thresholds cannot identify individual voices.
 
 The service releases its read lock before sending the in-memory WAV through the private app pipe. The review lasts up to 180 seconds, with 190 seconds for the service decision and 210 seconds for the caller. Only the confirmed display name returns with the approval ID. The service then takes the exclusive data lock and saves the exact bytes reviewed. Library stays read-only.
 

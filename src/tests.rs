@@ -604,3 +604,44 @@ fn unrelated_cleanup_failures_do_not_block_speakers() -> Result<()> {
     assert_eq!(fs::read(path)?, b"replacement");
     Ok(())
 }
+
+#[test]
+fn reference_transient_thresholds_and_single_track_output() -> Result<()> {
+    use audio::{Signal, reference_signal};
+    assert_eq!(reference_signal(&[90; 1600]), Signal::Quiet);
+    assert_eq!(reference_signal(&[180; 1600]), Signal::FaintTransient);
+    assert_eq!(reference_signal(&[181; 1600]), Signal::Active);
+    assert_eq!(reference_signal(&[100; 3200]), Signal::Active);
+    assert_eq!(reference_signal(&[1800; 16000]), Signal::Active);
+    assert_eq!(reference_signal(&[1801; 15999]), Signal::Active);
+    assert_eq!(reference_signal(&[1801; 16000]), Signal::Sustained);
+    let (_dir, l) = fixture()?;
+    let span = w(1000, 6000);
+    let app = "application:com.example.Call";
+    let mut noise = vec![0; 80000];
+    for (out, sample) in noise[320..1280].iter_mut().zip(tone(60)) {
+        *out = sample / 32;
+    }
+    store::record(&l, "microphone", 1000, &noise, false)?;
+    store::record(&l, app, 1000, &tone(5000), false)?;
+    let rows = store::chunks(&l.recordings, span, &mic())?;
+    assert_eq!(
+        reference_signal(&rows[0].samples(&l.recordings)?),
+        Signal::FaintTransient
+    );
+    let expected = clip::isolated(&l, span, &[app.into()], None)?;
+    let mut both = vec!["microphone".to_string(), app.into()];
+    assert_eq!(clip::isolated(&l, span, &both, None)?, expected);
+    both.reverse();
+    assert_eq!(clip::isolated(&l, span, &both, None)?, expected);
+    store::record(
+        &l,
+        "application:quiet",
+        1000,
+        &tone(5000).iter().map(|x| x / 10).collect::<Vec<_>>(),
+        false,
+    )?;
+    both[0] = "application:quiet".into();
+    assert!(clip::isolated(&l, span, &both, None).is_err());
+    Ok(())
+}

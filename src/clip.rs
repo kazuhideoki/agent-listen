@@ -414,14 +414,28 @@ pub fn isolated(
     } else {
         l.recordings.clone()
     };
+    use audio::Signal;
     let mut selected = None;
+    let mut transient = false;
     for source in sources {
         let track = mix(&root, span, vec![source.clone()])?;
         ensure!(track.gaps.is_empty(), "Missing or unreadable audio");
-        if !audio::activity(&track.samples).is_empty() {
-            ensure!(selected.is_none(), "Multiple active sources");
-            selected = Some((source.clone(), audio::wav(&track.samples)?));
+        match audio::reference_signal(&track.samples) {
+            Signal::Quiet => (),
+            Signal::FaintTransient => {
+                ensure!(!transient, "Multiple faint sources");
+                transient = true;
+            }
+            signal => {
+                ensure!(selected.is_none(), "Multiple active sources");
+                selected = Some((source, signal, track.samples));
+            }
         }
     }
-    selected.context("No active source")
+    let (source, signal, samples) = selected.context("No clear active source")?;
+    ensure!(
+        !transient || signal == Signal::Sustained,
+        "Ambiguous secondary source"
+    );
+    Ok((source.clone(), audio::wav(&samples)?))
 }

@@ -53,7 +53,7 @@ agent-listen speakers add START END --source microphone --source application:com
 agent-listen speakers remove speaker-001
 ```
 
-Use the same explicit sources as the original listening. Both `check` and `add` accept `--snapshot ID` for saved recordings. The check reads only the selected interval, requires full coverage and exactly one track with above-threshold sound, and writes no sample. A call track may contain multiple voices. Check the sound yourself.
+Use the same explicit sources as the original listening. Both `check` and `add` accept `--snapshot ID` for saved recordings. The check reads only the selected interval, requires full coverage and selects a single track without saving a sample. A single faint 100 ms block on one other track is tolerated only with a clearly stronger main track. Repeated or louder interference disqualifies the candidate. A call track may contain multiple voices. Check the sound yourself.
 
 With AgentListen.app running, `add` opens a three-minute Mac review window. Play the exact WAV, check for noise or overlapping speech, and enter or correct the display name (`--name` is optional). Cancel to discard it. Register keeps it indefinitely under an automatically allocated ID. A duplicate name creates a separate entry. Preview saved samples in Library → Speakers.
 
