@@ -39,11 +39,15 @@ Keep `~/.local/bin` on the PATH used by your agent. If the link already exists, 
 
 ### Browse the library
 
-Open Agent Listen or choose **Library** from its menu bar icon. Launch at login keeps the window closed. Use **⌘F** to search the current tab, **⌘R** to refresh and **⌘,** for Settings.
+Open Agent Listen or choose **Library** from its menu bar icon. Launch at login keeps the window closed. The window follows the Mac’s light or dark appearance. Select the status at the top left to check recording sources, storage and indexing or to pause and resume. Use **⌘/** for the searchable [shortcut list](docs/usage.md#library-shortcuts).
 
 - **Notes** shows saved Markdown, including notes without audio. Click a clock time such as `09:03:21` to listen when the note identifies a saved recording with `snapshot_id` and the time falls within it.
-- **Saved audio** lists archives by recording end time. Filter for recordings without notes, seek, skip five seconds or change speed. Playback reads up to two minutes at a time and leaves no clip files.
-- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards. Ask the agent to [register a voice sample](docs/usage.md#optional-speaker-references) to hear the proposed audio and confirm its name on your Mac.
+- **Audio** lists saved recordings by end time. Amber marks gaps on each track and on the player. Filter for recordings without notes, seek, skip five seconds or change speed. Playback reads up to two minutes at a time and leaves no clip files.
+- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards. Ask the agent to [register a voice sample](docs/usage.md#optional-speaker-references) to hear the proposed audio and confirm its name on your Mac. Deleting a reference from its detail pane requires native confirmation.
+
+Use **⌘⇧F** to search across all three tabs or **⌘F** to find text in a note. **⌘K** and the row context menu offer the same actions. Copy the original Markdown, plain text, file path, IDs or a verification command. Running the copied `verify` command sends up to 20 minutes of audio from the current playhead (or the start) to the listening worker.
+
+Open **Local drafts** with **⌘D** to check the last 12 hours by source. Select a timestamp to preview the original while it is still available. The view follows new drafts until you scroll up. Use **Jump to latest** to resume following. Text can outlive audio when storage is limited.
 
 Closing the library stops playback and leaves the recorder running in its previous state.
 

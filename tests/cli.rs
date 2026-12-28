@@ -249,13 +249,13 @@ fn viewer_search_and_sample_use_separate_json_and_wav_outputs() {
         .stdin
         .take()
         .unwrap()
-        .write_all(r#""missing Ｋｅｙｗｏｒｄ""#.as_bytes())
+        .write_all(r#""日本語　Ｋｅｙｗｏｒｄ""#.as_bytes())
         .unwrap();
     let result = search.wait_with_output().unwrap();
     assert!(result.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&result.stdout).unwrap(),
-        json!(["2026-12/free.md"])
+        json!([{"id":"2026-12/free.md","matched":[0,1],"excerpt":"TEST keyword"}])
     );
     fs::write(speakers.join("names.json"), r#"{"-id":"Test"}"#).unwrap();
     let mut wav = hound::WavWriter::create(
@@ -390,4 +390,123 @@ fn enrollment_requires_native_approval_and_uses_reviewed_bytes() {
     }
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
+}
+
+#[test]
+fn viewer_drafts_only_play_available_audio_inside_the_selected_row() {
+    use rusqlite::{Connection, params};
+    let dir = TempDir::new_in("/private/tmp").unwrap();
+    let root = dir.path();
+    ok(root, &["viewer", "list"]);
+    let db = Connection::open(root.join("drafts/drafts.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/drafts.sql")).unwrap();
+    let audio = Connection::open(root.join("recordings/index.sqlite3")).unwrap();
+    audio
+        .execute_batch(include_str!("../src/recordings.sql"))
+        .unwrap();
+    let start = chrono::Utc::now().timestamp_millis() - 20_000;
+    let end = start + 5000;
+    for (id, ms, status) in [
+        ("-example", start, "pending"),
+        ("old", start - 13 * 3_600_000, "failed"),
+    ] {
+        db.execute(
+            "INSERT INTO drafts(id,source,start_ms,end_ms,status) VALUES(?, 'microphone', ?, ?, ?)",
+            params![id, ms, ms + 5000, status],
+        )
+        .unwrap();
+    }
+    audio.execute("INSERT INTO chunks(id,source,start_ms,end_ms,bytes) VALUES('silent','microphone',?,?,0)",
+        params![start,end]).unwrap();
+    let rows = ok(root, &["viewer", "drafts"]);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["draft"], "-example");
+    assert_eq!(rows[0]["available"], true);
+    let play = |a: i64, b: i64| {
+        cli(
+            root,
+            &[
+                "viewer",
+                "draft-audio",
+                "--",
+                "-example",
+                &a.to_string(),
+                &b.to_string(),
+            ],
+        )
+        .output()
+        .unwrap()
+    };
+    let preview = play(start + 500, end);
+    assert!(preview.status.success());
+    let wav = hound::WavReader::new(std::io::Cursor::new(preview.stdout)).unwrap();
+    assert_eq!(wav.duration(), 4500 * 16);
+    assert!(!play(start - 1, end).status.success());
+    assert!(!play(start, end + 1).status.success());
+    assert!(!play(start, start + 120_001).status.success());
+    audio.execute("DELETE FROM chunks", []).unwrap();
+    assert_eq!(ok(root, &["viewer", "drafts"])[0]["available"], false);
+    assert!(!play(start, end).status.success());
+    assert_eq!(fs::read_dir(root.join("cache/clips")).unwrap().count(), 0);
+}
+
+#[test]
+fn viewer_groups_draft_speech_but_preserves_timing_and_audio_boundaries() {
+    use rusqlite::{Connection, params};
+    let dir = TempDir::new_in("/private/tmp").unwrap();
+    let root = dir.path();
+    ok(root, &["viewer", "list"]);
+    let db = Connection::open(root.join("drafts/drafts.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/drafts.sql")).unwrap();
+    let audio = Connection::open(root.join("recordings/index.sqlite3")).unwrap();
+    audio
+        .execute_batch(include_str!("../src/recordings.sql"))
+        .unwrap();
+    let t = chrono::Utc::now().timestamp_millis() - 60_000;
+    for (a, b) in [(0, 20000), (20500, 24000)] {
+        audio
+            .execute(
+                "INSERT INTO chunks(id,source,start_ms,end_ms,bytes) VALUES(?, 'microphone',?,?,0)",
+                params![format!("silent{a}"), t + a, t + b],
+            )
+            .unwrap();
+    }
+    let segments: Vec<_> = [
+        (0, 2000, "次の"),
+        (3999, 5000, "予定です。"),
+        (5000, 6000, "Next"),
+        (6000, 8000, "item"),
+        (10000, 19000, "区間"),
+        (19000, 20000, "内"),
+        (20500, 23500, "欠損の後"),
+        (24000, 26000, "期限切れ"),
+        (26500, 39000, "まで"),
+        (39000, 39001, "次"),
+    ]
+    .into_iter()
+    .map(|(a, b, text)| json!({"start_ms":t+a,"end_ms":t+b,"text":text}))
+    .collect();
+    db.execute("INSERT INTO drafts(id,source,start_ms,end_ms,status,segments) VALUES('example','microphone',?,?,'ready',?)",
+        params![t,t+40000,json!(segments).to_string()]).unwrap();
+    let rows = ok(root, &["viewer", "drafts"]);
+    let texts: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "次の予定です。",
+            "Next item",
+            "区間内",
+            "欠損の後",
+            "期限切れまで",
+            "次"
+        ]
+    );
+    assert_eq!(rows[0]["preview_end"], t + 5000);
+    assert_eq!(rows[0]["parts"][1]["start_ms"], t + 3999);
+    assert_eq!(rows[4]["available"], false);
 }

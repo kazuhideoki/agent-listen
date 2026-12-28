@@ -2,6 +2,7 @@ SHELL := /bin/bash
 export MACOSX_DEPLOYMENT_TARGET := 26.0
 ARCH := $(shell uname -m)
 SWIFT := xcrun swiftc -parse-as-library -target $(ARCH)-apple-macos26.0
+GUI := $(filter-out macos/App.swift macos/Speech.swift,$(wildcard macos/*.swift))
 APP := dist/AgentListen.app
 BIN := $(APP)/Contents/MacOS
 RES := $(APP)/Contents/Resources
@@ -21,7 +22,7 @@ build:
 	mkdir -p "$(BIN)" "$(RES)"
 	cp macos/Info.plist "$(APP)/Contents/"
 	cp target/$(PROFILE)/agent-listen "$(BIN)/"
-	$(SWIFT) $(OPT) macos/App.swift macos/Preferences.swift macos/Viewer.swift macos/Playback.swift -o "$(BIN)/AgentListen"
+	$(SWIFT) $(OPT) macos/App.swift $(GUI) -o "$(BIN)/AgentListen"
 	$(SWIFT) $(OPT) macos/Speech.swift -o "$(BIN)/agent-listen-speech"
 	ditto skills "$(RES)/skills"
 	cp LICENSE "$(RES)/"
@@ -40,8 +41,8 @@ check:
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
-	$(SWIFT) -typecheck macos/App.swift macos/Preferences.swift macos/Viewer.swift macos/Playback.swift
-	$(SWIFT) macos/Viewer.swift macos/Playback.swift tests/ViewerChecks.swift -o target/viewer-checks
+	$(SWIFT) -typecheck macos/App.swift $(GUI)
+	$(SWIFT) $(GUI) tests/ViewerChecks.swift -o target/viewer-checks
 	target/viewer-checks
 	$(SWIFT) -module-name LocalSpeech -typecheck macos/Speech.swift
 	xcrun swiftc -typecheck scripts/install.swift
@@ -64,3 +65,9 @@ ifneq ($(origin APP),command line)
 	$(MAKE) release IDENTITY="$$identity"
 endif
 	xcrun swift scripts/install.swift "$(APP)" "$(INSTALL_DIR)"
+
+.PHONY: preview
+preview:
+	mkdir -p target
+	$(SWIFT) $(GUI) tests/ViewerPreview.swift -o target/viewer-preview
+	target/viewer-preview

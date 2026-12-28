@@ -1,20 +1,38 @@
 import AVFoundation
 import SwiftUI
 
+struct CommandFailure: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
+}
+
 struct LibraryCLI: Sendable {
   let url: URL
 
   func read(_ args: [String], query: String? = nil) async throws -> Data {
+    try await run(
+      ["viewer"] + args, request: query.map { try JSONEncoder().encode($0) }, control: false)
+  }
+
+  func command(_ args: [String], input: Data? = nil) async throws -> Any {
+    let data = try await run(args, request: input, control: true)
+    return try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+  }
+
+  private func run(_ args: [String], request: Data?, control: Bool) async throws -> Data {
     try Task.checkCancellation()
     let process = Process()
     process.executableURL = url
-    process.arguments = ["viewer"] + args
+    process.arguments = args
     let pipe = Pipe()
     process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
+    if control {
+      process.standardError = pipe
+    } else {
+      process.standardError = FileHandle.nullDevice
+    }
     let input = Pipe()
     process.standardInput = input
-    let request = try query.map { try JSONEncoder().encode($0) }
     try process.run()
     // Install cancellation after launch so even cancellation during run() sees a live child.
     // Drain stdout before waiting, outside Swift's cooperative thread pool.
@@ -39,7 +57,15 @@ struct LibraryCLI: Sendable {
       if process.isRunning { process.terminate() }
     }
     try Task.checkCancellation()
-    guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+    guard process.terminationStatus == 0 else {
+      if control, let error = (try? JSONSerialization.jsonObject(with: data)) as? Object,
+        let message = error["error"] as? String
+      {
+        if message == "Operation cancelled" { throw CancellationError() }
+        throw CommandFailure(message: message)
+      }
+      throw CocoaError(.fileReadUnknown)
+    }
     return data
   }
 
@@ -55,7 +81,8 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var title = ""
   @Published var position = 0.0
   @Published var playing = false
-  @Published var sampling: String?
+  @Published private(set) var sampling: String?
+  @Published private(set) var samplePaused = false
   @Published var failed = false
   @Published var failedSample: String?
   @Published var speed: Float = 1 {
@@ -103,8 +130,17 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
       stopSample()
       return
     }
+    toggleRecording()
+  }
+
+  // A saved-audio button shows Play whenever a preview owns the audio device.
+  // One press should start the recording even if both players were paused.
+  var recordingActive: Bool { playing && sampling == nil }
+  func toggleRecording() {
     guard recording != nil else { return }
-    playing.toggle()
+    let startRecording = !recordingActive
+    stopSample(resumeMeeting: false)
+    playing = startRecording
     if !playing { current?.pause() } else if current == nil { seek(position) } else { resume() }
   }
 
@@ -171,8 +207,29 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
   }
 
-  func preview(_ id: String) {
-    if sampling == id {
+  var samplePosition: Double { sample?.currentTime ?? 0 }
+  var sampleDuration: Double { sample?.duration ?? 0 }
+
+  func seekSample(_ seconds: Double) {
+    if let sample { sample.currentTime = min(max(0, seconds), sample.duration) }
+  }
+
+  // A paused preview keeps ownership of the player and its exact position.
+  // This also records a pause requested before the asynchronous read completes.
+  func togglePreview() {
+    guard let id = sampling else { return }
+    samplePaused.toggle()
+    guard let sample else { return }
+    if samplePaused {
+      sample.pause()
+    } else if !sample.play() {
+      failedSample = id
+      stopSample()
+    }
+  }
+
+  func preview(_ id: String, request: [String]? = nil) {
+    if sampling == id && request == nil {
       stopSample()
       return
     }
@@ -182,12 +239,12 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     failedSample = nil
     audition = Task {
       do {
-        let data = try await cli.read(["speaker", "--", id])
+        let data = try await cli.read(request ?? ["speaker", "--", id])
         try Task.checkCancellation()
         let player = try AVAudioPlayer(data: data)
         player.delegate = self
         sample = player
-        if !player.play() { throw CocoaError(.fileReadUnknown) }
+        if !samplePaused && !player.play() { throw CocoaError(.fileReadUnknown) }
       } catch {
         if !Task.isCancelled {
           failedSample = id
@@ -203,6 +260,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     sample?.stop()
     sample = nil
     sampling = nil
+    samplePaused = false
     if resumeMeeting { resume() }
   }
 

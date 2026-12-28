@@ -27,6 +27,7 @@ flowchart LR
 | Component | Responsibility |
 | --- | --- |
 | [Swift menu bar app](../macos/App.swift) and [settings](../macos/Preferences.swift) | Visible recording state, source selection, login startup and native confirmation |
+| [Library](../macos/Viewer.swift), [drafts](../macos/Drafts.swift) and [viewer commands](../src/viewer.rs) | Read-only browsing, local search and bounded WAV previews |
 | [Control server](../src/control.rs) | One local owner, private socket, approval IDs, persisted pause intent and maintenance |
 | [Capture](../src/capture.rs) and [Core Audio tap](../macos/tap.m) | Independent microphone and application workers, application helper discovery, clock discontinuities and restarts |
 | [Storage](../src/store.rs) and [codec](../src/codec.rs) | SQLite indexes, Opus files, gaps, expiration, precise deletion and snapshot publication |
@@ -74,6 +75,12 @@ The worker currently expects Codex CLI JSON events and an audio-capable model. A
 
 Worker hints are limited to verified hearing and returned separately from saved observations. The listening skill checks candidates against the allowed tracks before suggesting one. Both `speakers check` and the service handling `speakers add` decode the requested tracks independently at normal speed. Missing coverage, silence or multiple active tracks reject the sample. The sole exception is a single secondary block of up to 100 ms at RMS above 90 and at most 180 when the main track exceeds RMS 1800 for at least one second in total. The secondary audio is never mixed in. Signal thresholds cannot identify individual voices.
 
-The service releases its read lock before sending the in-memory WAV through the private app pipe. The review lasts up to 180 seconds, with 190 seconds for the service decision and 210 seconds for the caller. Only the confirmed display name returns with the approval ID. The service then takes the exclusive data lock and saves the exact bytes reviewed. Library stays read-only.
+The service releases its read lock before sending the in-memory WAV through the private app pipe. The review lasts up to 180 seconds, with 190 seconds for the service decision and 210 seconds for the caller. Only the confirmed display name returns with the approval ID. The service then takes the exclusive data lock and saves the exact bytes reviewed. The library uses the same control request and native confirmation as `speakers remove` for deletion.
+
+## Library data flow
+
+The viewer commands read from the current layout under the shared data lock. Search terms travel over stdin. The GUI combines the returned term indices with localized metadata and displays only items matching every term. Display excerpts never replace the original Markdown. The reader generates its own links solely from matching clock times and the linked archive.
+
+The drafts window reads the last 12 hours from both indexes. A draft preview checks the requested interval against the row and resolves its source from the database. The player receives WAV bytes over stdout. No cache entry is issued. Recorder changes, retries, settings and speaker removal use the separate control path.
 
 Within the speakers directory, `.sequence` reserves IDs and `names.json` determines visibility. A new WAV is published without replacement before adding the name. Removal clears matching cached clips and drops the name before unlinking the WAV. The next mutation reconciles an interrupted change using independent `.pending/<id>.ref` files, checking ID, creation time and inode before removing an unlisted file.

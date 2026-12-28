@@ -13,6 +13,8 @@ dist/AgentListen.app/Contents/MacOS/agent-listen --version
 
 `make check` runs formatting checks, Clippy, the Rust unit and CLI integration tests and Swift type checks. Tests use generated audio and temporary stores. The control test starts a paused service with no configured sources. A development sandbox must allow creation of a private Unix socket.
 
+Run `make preview` in a logged-in macOS session for synthetic GUI checks. It builds a standalone test window that uses its own executable for fixture responses, checks query focus and scroll restoration, and saves light and dark screenshots under `target/preview/`. It never launches the recorder or opens the real library.
+
 `make build` builds the debug app. `make release` builds an optimized bundle for the current architecture. Both use the locked Rust dependencies, build libopus, compile the native helpers and bundle the skills, icon and license notices. The default signing identity is ad hoc. Run local builds from a stable path. Avoid opening a development and release build with the same bundle identifier at the same time.
 
 For experiments, set `AGENT_LISTEN_HOME` to a dedicated, short, absolute private path for both the app process and CLI. Never point tests at a live store. Changing a shell variable alone does not affect an app launched by Finder.

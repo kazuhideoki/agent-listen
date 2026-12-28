@@ -1,538 +1,572 @@
 import SwiftUI
 
-// Command Line Tools can lack the SwiftUI State macro plugin. Use the property wrapper.
-typealias ViewState<Value> = SwiftUI.State<Value>
+struct Viewer: View {
+  let player: Playback
+  let recorder: Recorder
+  let ja: Bool
+  var clipboard: NSPasteboard = .general
+  @ViewState private var entries: [Entry] = []
+  @ViewState private var page = Page.notes
+  @ViewState private var tabs: [Page: TabState] = [:]
+  @ViewState private var filters: [Page: SearchResults] = [:]
+  @ViewState private var revision = 0
+  @ViewState private var loading = true
+  @ViewState private var problem: String?
+  @ViewState private var status = false
+  @ViewState private var hidden = false
+  @ViewState private var numbers = false
+  @ViewState private var mode: PickerMode?
+  @ViewState private var query = ""
+  @ViewState private var results = SearchResults()
+  @ViewState private var cursor = 0
+  @ViewState private var pendingOpen: String?
+  @ViewState private var finding = false
+  @StateObject private var find = ReaderFind()
+  @ViewState private var memory = ReaderMemory()
+  @ViewState private var snack: Snack?
+  @ViewState private var copyError: String?
+  @ViewState private var retryCopy: (() -> Void)?
+  @FocusState private var focus: LibraryFocus?
+  @ViewState private var origin: LibraryFocus?
+  @ViewState private var findOrigin: LibraryFocus?
+  private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
+  private var tab: TabState {
+    get { tabs[page] ?? TabState() }
+    nonmutating set { tabs[page] = newValue }
+  }
+  private func binding(for key: Page) -> Binding<TabState> {
+    Binding(get: { tabs[key] ?? TabState() }, set: { tabs[key] = $0 })
+  }
+  private var filtered: SearchResults {
+    tab.query.isEmpty ? SearchResults() : (filters[page] ?? SearchResults())
+  }
+  private var rows: [Entry] { filtered.filtered(entries, page: page, filter: tab.filter) }
+  private func selected(_ rows: [Entry]) -> Entry? {
+    let id = tab.selected
+    return rows.first { $0.id == id } ?? rows.first
+  }
+  private struct FilterRequest: Equatable {
+    let page: Page
+    let query: String
+    let revision: Int
+  }
 
-private func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
-func clockText(_ ms: Int) -> String {
-  date(ms).formatted(
-    .verbatim(
-      "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
-      timeZone: .current, calendar: Calendar(identifier: .gregorian)))
-}
-private func length(_ seconds: Double) -> String {
-  let n = Int(seconds)
-  return n >= 3600
-    ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
-    : String(format: "%d:%02d", n / 60, n % 60)
-}
-
-struct Recording: Decodable, Identifiable {
-  let snapshot_id: String
-  let start_ms, end_ms: Int
-  let sources: [String]
-  let complete: Bool
-  let archived_range: [String]
-  let gaps: [[String]]
-  var id: String { snapshot_id }
-  var duration: Double { Double(end_ms - start_ms) / 1000 }
-
-  // The archive clock can differ from this Mac's current time zone.
-  func linkedText(_ body: String) -> AttributedString {
-    let result = NSMutableAttributedString(string: body)
-    guard let first = archived_range.first, first.count >= 19,
-      let base = Self.seconds(String(first.dropFirst(11).prefix(8))),
-      let regex = try? NSRegularExpression(
-        // Only standalone clock times are anchors. ISO metadata may refer to another day or zone.
-        pattern:
-          #"(?<![0-9Tt])(?<![0-9]{4}-[0-9]{2}-[0-9]{2} )([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?![0-9]|(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2}(?!:)))"#
-      )
-    else { return AttributedString(body) }
-    for match in regex.matches(in: body, range: NSRange(location: 0, length: result.length)) {
-      guard let time = Self.seconds((body as NSString).substring(with: match.range)) else {
-        continue
+  var body: some View {
+    let rows = self.rows
+    let row = selected(rows)
+    let choices = pickerChoices(row)
+    let execute: (Shortcut) -> Bool = { handle($0, rows: rows, row: row, choices: choices) }
+    return VStack(spacing: 0) {
+      RecorderNotice(recorder: recorder)
+      if let problem {
+        InlineNotice(message: problem, ja: ja, retry: refresh, dismiss: { self.problem = nil })
       }
-      let offset = max(0, Double((time - base + 86400) % 86400) - Double(start_ms % 1000) / 1000)
-      if offset < duration, let url = URL(string: "listen://seek/\(offset)") {
-        result.addAttribute(.link, value: url, range: match.range)
+      if let copyError {
+        InlineNotice(
+          message: copyError, ja: ja, retry: retryCopy,
+          dismiss: {
+            self.copyError = nil
+            retryCopy = nil
+          })
+      }
+      GeometryReader { geometry in
+        HStack(spacing: 0) {
+          if !hidden {
+            Sidebar(
+              recorder: recorder, status: $status, tab: binding(for: page), page: page,
+              rows: rows, selected: row?.id, results: filtered, numbers: numbers && mode == nil,
+              focus: $focus,
+              switchPage: switchPage,
+              select: {
+                select($0)
+                focus = .list
+              },
+              choices: actions, command: { _ = execute($0) }
+            )
+            .frame(width: max(284, min(406, geometry.size.width * 0.28)))
+            .disabled(mode != nil)
+            Rectangle().fill(Theme.line).frame(width: 1)
+          }
+          ZStack {
+            detailPane(row, execute: execute).disabled(mode != nil)
+              .accessibilityHidden(mode != nil)
+            if mode == .library {
+              picker(.library, choices).frame(maxWidth: .infinity, maxHeight: .infinity).background(
+                Theme.surface)
+            }
+          }
+        }
+      }
+      PlayerBar(player: player, ja: ja, reveal: { open(.recordings, id: $0) })
+    }.frame(minWidth: 800, minHeight: 510).themed()
+      .overlay(alignment: .bottom) { Snackbar(snack: $snack) }
+      .overlay {
+        if let mode, mode != .library {
+          GeometryReader { geo in
+            ZStack {
+              Color.black.opacity(0.20).onTapGesture { dismiss() }
+              picker(mode, choices).frame(
+                width: min(560, geo.size.width - 64), height: min(460, geo.size.height - 72)
+              )
+              .clipShape(RoundedRectangle(cornerRadius: 14))
+              .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line))
+              .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+            }
+          }
+        }
+      }
+      .background(WindowCommands(perform: execute))
+      .onReceive(NotificationCenter.default.publisher(for: LibraryWindow.refresh)) { _ in refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+        event in
+        if (event.object as? NSWindow)?.identifier?.rawValue == "Library" { refresh() }
+      }
+      .onChange(of: row?.id) {
+        if let row { tab.selected = row.id }
+        if player.sampling?.hasPrefix("draft:") == false { player.stopSample() }
+        find.index = 0
+        find.count = 0
+      }
+      .onChange(of: query) {
+        cursor = 0
+        if pendingOpen != query { pendingOpen = nil }
+      }
+      .task(id: revision) { await load() }
+      .task(id: FilterRequest(page: page, query: tab.query, revision: revision)) {
+        let target = page
+        if let value = try? await SearchResults.load(
+          tab.query, cli: player.cli, fullText: target == .notes),
+          !Task.isCancelled
+        {
+          filters[target] = value
+        }
+      }
+      .task(id: FilterRequest(page: page, query: query, revision: revision)) {
+        guard mode?.fullText == true else { return }
+        if let data = try? await SearchResults.load(query, cli: player.cli, fullText: true),
+          !Task.isCancelled
+        {
+          guard data.query == query, mode?.fullText == true else { return }
+          results = data
+          cursor = 0
+          if pendingOpen == data.query {
+            pendingOpen = nil
+            pickerChoices(nil).first?.run?()
+          }
+        }
+      }
+  }
+
+  private func load() async {
+    do {
+      var library: Library = try await player.cli.decode(["list"])
+      try Task.checkCancellation()
+      library.sort()
+      entries = library.entries(ja: ja, sourceName: recorder.sourceName)
+      problem =
+        library.skipped == 0
+        ? nil : tr("Skipped unreadable items", "読み込めない項目があります") + " (\(library.skipped))"
+      if let id = player.recording?.id, library.recordings[id] == nil { player.close() }
+      if let id = player.sampling, !id.hasPrefix("draft:"),
+        !library.speakers.contains(where: { $0.id == id })
+      {
+        player.stopSample()
+      }
+    } catch {
+      if Task.isCancelled { return }
+      problem = tr("Could not load the library.", "ライブラリを読み込めません。")
+    }
+    loading = false
+  }
+  private func refresh() { revision += 1 }
+
+  private func detailPane(_ row: Entry?, execute: @escaping (Shortcut) -> Bool) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 4) {
+        ToolButton("sidebar.left", tr("Toggle sidebar", "サイドバーを開閉") + "  ⌘B") {
+          _ = execute(.sidebar)
+        }
+        if hidden { StatusEntry(recorder: recorder, presented: $status).frame(width: 252) }
+        Spacer()
+        Button {
+          _ = execute(.search)
+        } label: {
+          HStack {
+            Image(systemName: "magnifyingglass")
+            Text(tr("Search library", "横断検索"))
+            KeyHint("⌘⇧F")
+          }
+        }.buttonStyle(ControlStyle(kind: .quiet))
+        if row?.note != nil {
+          ToolButton("doc.text.magnifyingglass", tr("Find in note", "メモ内を検索") + "  ⌘F") {
+            _ = execute(.find)
+          }
+        }
+        ToolButton("arrow.clockwise", tr("Refresh", "再読み込み") + "  ⌘R", action: refresh)
+        if hidden { ToolButton("gearshape", tr("Settings", "設定")) { recorder.settings() } }
+      }.padding(.horizontal, 16).frame(height: 60).padding(.bottom, 8)
+      if finding { FindBar(find: find, ja: ja, focus: $focus, close: closeFind) }
+      Group {
+        if let row {
+          detail(row)
+        } else if loading {
+          ProgressView()
+        } else {
+          ContentUnavailableView {
+            Label(tr("No items", "該当する項目がありません"), systemImage: page.icon)
+          } description: {
+            if tab.filtering {
+              Text(tr("Try a different filter.", "絞り込み条件を変更してください。"))
+            } else if page == .notes {
+              Text(
+                tr(
+                  "Notes appear here once saved. Check local drafts for recent audio.",
+                  "保存したメモがここに表示されます。最近の録音は下書きから確認できます。"))
+            }
+          } actions: {
+            if tab.filtering {
+              Button(tr("Clear filter", "絞り込みを解除")) {
+                tab.query = ""
+                tab.filter = false
+              }
+              .buttonStyle(ControlStyle())
+            } else if page == .notes {
+              Button(tr("Local drafts", "下書きを確認")) { recorder.showDrafts() }.buttonStyle(
+                ControlStyle())
+            }
+          }
+        }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .focusable().focused($focus, equals: .detail).focusEffectDisabled()
+    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+  }
+
+  @ViewBuilder private func detail(_ row: Entry) -> some View {
+    let heading = DetailHeading(
+      row: row, ja: ja, copy: { copyNote(row, raw: true) }, actions: { present(.actions) })
+    if row.note != nil {
+      NoteDetail(
+        row: row, player: player, ja: ja, revision: revision, memory: memory, heading: heading,
+        find: find, finding: finding, filterWords: filtered.words, reload: refresh
+      )
+      .id(row.id + (row.recording?.id ?? ""))
+    } else if let item = row.recording {
+      RecordingDetail(
+        row: row, item: item, memory: memory, player: player, ja: ja, heading: heading,
+        name: recorder.sourceName,
+        go: { open(.notes, id: $0.id) }, snapshot: { copy(item.id) },
+        verify: { copyVerification(item) }
+      ).id(row.id)
+    } else if let sp = row.speaker {
+      SpeakerDetail(
+        speaker: sp, memory: memory, heading: heading, player: player, recorder: recorder,
+        reload: refresh
+      ).id(row.id)
+    }
+  }
+
+  private func switchPage(_ target: Page) {
+    if target != page {
+      finding = false
+      find.reset()
+      page = target
+    }
+    focus = .list
+  }
+  private func select(_ row: Entry) {
+    tab.selected = row.id
+  }
+  private func open(_ target: Page, id: String) {
+    let phrase = mode == .library && target == .notes ? results.query : ""
+    let excerpt = results.hits[id]?.excerpt ?? ""
+    if mode != nil { dismiss(restoreFocus: false) }
+    switchPage(target)
+    if !rows.contains(where: { $0.key == id }) {
+      tab.query = ""
+      tab.filter = false
+    }
+    if let row = entries.first(where: { $0.page == target && $0.key == id }) {
+      select(row)
+      tab.anchor = row.id
+    }
+    focus = hidden ? .detail : .list
+    if !phrase.isEmpty && !excerpt.isEmpty && !excerpt.hasPrefix("# ") {
+      findOrigin = focus
+      find.query = phrase
+      finding = true
+      // The underlying field is disabled until the picker has left the view tree.
+      DispatchQueue.main.async {
+        if finding && mode == nil { focus = .find }
       }
     }
-    return AttributedString(result)
+  }
+  private func present(_ target: PickerMode) {
+    if mode == nil { origin = memory.readerFocused ? .detail : focus }
+    status = false
+    pendingOpen = nil
+    cursor = 0
+    query = ""
+    results = SearchResults()
+    mode = target
+    focus = .picker
+  }
+  private func dismiss(restoreFocus: Bool = true) {
+    pendingOpen = nil
+    mode = nil
+    query = ""
+    if restoreFocus { restore(origin) }
+  }
+  private func closeFind() {
+    finding = false
+    find.reset()
+    restore(findOrigin)
+  }
+  private func restore(_ target: LibraryFocus?) {
+    focus = target
+    if target == .detail { memory.focusReader() }
   }
 
-  private static func seconds(_ text: String) -> Int? {
-    let parts = text.split(separator: ":").compactMap { Int($0) }
-    guard parts.count == 3 else { return nil }
-    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+  private func picker(_ mode: PickerMode, _ choices: [Choice]) -> some View {
+    QuickPicker(
+      mode: mode, ja: ja, query: $query, cursor: $cursor, focus: $focus, choices: choices,
+      words: mode.fullText ? results.words : Search.words(query),
+      searching: mode.fullText && query != results.query, failed: mode.fullText && results.failed,
+      retry: refresh, dismiss: { dismiss() })
   }
-}
-
-private struct Note: Decodable, Identifiable {
-  let id, title: String
-  let snapshot: String?
-  let modified, recorded: Int?
-  var label: String { title.isEmpty ? id : title }
-}
-private struct Speaker: Decodable, Identifiable {
-  let id, name: String
-  let updated: Int?
-  let seconds: Double?
-}
-private struct Library: Decodable {
-  var notes: [Note] = []
-  var snapshots: [Recording] = []
-  var speakers: [Speaker] = []
-  var skipped = 0
-  var recordings: [String: Recording] = [:]
-  var linked: [String: [Note]] = [:]
-  enum CodingKeys: CodingKey { case notes, snapshots, speakers, skipped }
-
-  func time(_ n: Note) -> Int {
-    n.snapshot.flatMap { recordings[$0]?.end_ms } ?? n.recorded ?? n.modified ?? 0
+  private func pickerChoices(_ row: Entry?) -> [Choice] {
+    guard let mode else { return [] }
+    let words = Search.words(query)
+    switch mode {
+    case .actions: return row.map { actions($0).filter { $0.matches(words) } } ?? []
+    case .shortcuts:
+      return Shortcut.groups.flatMap { groupEN, groupJP, items in
+        items.map { key, en, jp in
+          Choice(
+            id: key, title: tr(en, jp), icon: "keyboard", key: key,
+            keywords: [groupEN, groupJP, en, jp].joined(separator: " "),
+            section: tr(groupEN, groupJP))
+        }
+      }.filter { $0.matches(words) }
+    case .quick, .library:
+      var options = [Choice]()
+      if mode == .quick {
+        let drafts = Choice(
+          id: "drafts", title: tr("Local drafts", "下書きを確認"), icon: "text.quote",
+          key: "⌘D", keywords: "drafts 下書き",
+          run: {
+            dismiss()
+            recorder.showDrafts()
+          })
+        if drafts.matches(words) { options.append(drafts) }
+      }
+      for item in results.filtered(entries) {
+        let hit = item.note.flatMap { results.hits[$0.id] }
+        let stamp =
+          item.time.map { date($0).formatted(date: .abbreviated, time: .shortened) + "  ·  " } ?? ""
+        let excerpts = hit?.excerpts ?? []
+        options.append(
+          Choice(
+            id: item.id, title: item.title, icon: item.page.icon, detail: stamp + item.subtitle,
+            key: item.page.label(ja),
+            excerpts: mode == .library ? excerpts : Array(excerpts.prefix(1)),
+            count: mode == .library ? hit?.count : nil, run: { open(item.page, id: item.key) }))
+      }
+      return options
+    }
   }
-  mutating func sort() {
-    recordings = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.id, $0) })
-    let times = notes.map { ($0, time($0)) }
-    notes = times.sorted { ($0.1, $0.0.id) > ($1.1, $1.0.id) }.map { $0.0 }
-    linked = Dictionary(grouping: notes, by: { $0.snapshot ?? "" })
-    snapshots.sort { ($0.end_ms, $0.id) > ($1.end_ms, $1.id) }
-    speakers.sort { ($0.updated ?? 0, $0.id) > ($1.updated ?? 0, $1.id) }
-  }
-}
 
-// Accessory apps have no main menu to route standard window shortcuts.
-final class LibraryWindow: NSWindow {
-  static let command = Notification.Name("AgentListenLibraryCommand")
-  override func performKeyEquivalent(with event: NSEvent) -> Bool {
-    let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-    if flags == .command, let key = event.charactersIgnoringModifiers {
-      switch key {
-      case "w": performClose(nil)
-      case "f", "r", ",":
-        NotificationCenter.default.post(name: Self.command, object: key)
-      case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-      case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
-      case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
-      default: return super.performKeyEquivalent(with: event)
+  private func actions(_ row: Entry) -> [Choice] {
+    var items = [Choice]()
+    func add(
+      _ keyword: String, _ icon: String, _ en: String, _ jp: String, _ run: @escaping () -> Void
+    ) {
+      items.append(
+        Choice(
+          id: keyword, title: tr(en, jp), icon: icon, keywords: keyword + " " + en + " " + jp,
+          run: {
+            if mode == .actions { dismiss() }
+            run()
+          }))
+    }
+    if let note = row.note {
+      add("markdown", "doc.on.doc", "Copy Markdown", "Markdownをコピー") { copyNote(row, raw: true) }
+      add("text", "text.alignleft", "Copy plain text", "本文をコピー") { copyNote(row, raw: false) }
+      add("path", "folder", "Copy path", "ファイルパスをコピー") { copy(note.path) }
+      add("finder", "magnifyingglass", "Reveal in Finder", "Finderで表示") {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: note.path)])
+      }
+      add("id", "number", "Copy note ID", "メモIDをコピー") { copy(note.id) }
+    }
+    if let id = row.recording?.id ?? row.note?.snapshot {
+      add("snapshot", "waveform", "Copy snapshot ID", "Snapshot IDをコピー") { copy(id) }
+    }
+    if let item = row.recording {
+      add("verify cli", "terminal", "Copy verify command", "CLI検証コマンドをコピー") {
+        copyVerification(item)
+      }
+      add("play", "play", "Play from start", "先頭から再生") { player.play(item, title: row.title) }
+      if row.note != nil {
+        add("recording", "waveform", "Show saved audio", "保存音声を表示") {
+          open(.recordings, id: item.id)
+        }
+      }
+    }
+    if let speaker = row.speaker {
+      add("speaker", "number", "Copy speaker ID", "話者IDをコピー") { copy(speaker.id) }
+      if speaker.updated != nil {
+        add("listen", "play", "Preview sample", "サンプルを試聴") { player.preview(speaker.id) }
+      }
+    }
+    return items
+  }
+  private func copyVerification(_ item: Recording) {
+    copy(item.verification(at: player.recording?.id == item.id ? player.position : 0, ja: ja))
+  }
+  private func copyNote(_ row: Entry, raw: Bool) {
+    Task {
+      do {
+        let value: String = try await player.cli.decode(["note", row.key])
+        if raw {
+          copy(value)
+        } else {
+          let plain = await Task.detached {
+            MarkdownDocument(value, title: row.title, recording: nil).body.string
+          }.value
+          copy(plain.trimmingCharacters(in: .newlines))
+        }
+      } catch {
+        copyError = tr("Cannot read this note.", "このメモを読み込めません。")
+        retryCopy = { copyNote(row, raw: raw) }
+      }
+    }
+  }
+  private func copy(_ string: String) {
+    clipboard.clearContents()
+    if clipboard.setString(string, forType: .string) {
+      snack = Snack(message: tr("Copied to clipboard", "コピーしました"))
+      copyError = nil
+      retryCopy = nil
+    } else {
+      copyError = tr("Cannot write to the clipboard.", "クリップボードに書き込めません。")
+      retryCopy = { copy(string) }
+    }
+  }
+
+  private func handle(_ key: Shortcut, rows: [Entry], row: Entry?, choices: [Choice]) -> Bool {
+    if case .hints(let on) = key {
+      numbers = on
+      return true
+    }
+    if status {
+      if key == .escape {
+        status = false
+        return true
+      }
+      return false
+    }
+    if key == .play || (key == .space && mode == nil) {
+      if player.recording != nil || player.sampling != nil {
+        player.toggle()
+      } else if let row, let item = row.recording {
+        player.play(item, title: row.title)
+      } else if let speaker = row?.speaker, speaker.updated != nil {
+        player.preview(speaker.id)
+      } else {
+        return false
       }
       return true
     }
-    return super.performKeyEquivalent(with: event)
-  }
-}
-
-private enum Page: Int { case notes, recordings, speakers }
-
-struct Viewer: View {
-  let player: Playback
-  let ja: Bool
-  let sourceName: (String) -> String
-  let settings: () -> Void
-  @ViewState private var library = Library()
-  @ViewState private var page = Page.notes
-  @ViewState private var query = ""
-  @ViewState private var results = (query: "", hits: Set<String>(), failed: false)
-  @ViewState private var selection: String?
-  @ViewState private var audioOnly = false
-  @ViewState private var unlinked = false
-  @ViewState private var revision = 0
-  @ViewState private var loading = true
-  @ViewState private var failed = false
-  @FocusState private var searching: Bool
-  private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
-  private func matches(_ fields: String...) -> Bool {
-    let term = page == .notes ? results.query : query
-    let words = term.split(whereSeparator: { $0.isWhitespace })
-    return words.isEmpty
-      || words.contains { word in
-        fields.contains {
-          $0.range(of: String(word), options: [.caseInsensitive, .widthInsensitive]) != nil
-        }
-      }
-  }
-  private func sources(_ item: Recording) -> String {
-    item.sources.map(sourceName).joined(separator: " · ")
-  }
-  private var notes: [Note] {
-    if !audioOnly && results.query.isEmpty { return library.notes }
-    return library.notes.filter { n in
-      let item = n.snapshot.flatMap { library.recordings[$0] }
-      return (!audioOnly || item != nil)
-        && (results.hits.contains(n.id)
-          || matches(
-            n.label, n.id, item.map(sources) ?? "",
-            date(library.time(n)).formatted(
-              Date.ISO8601FormatStyle(timeZone: .current).year().month().day())))
-    }
-  }
-  private var recordings: [Recording] {
-    if !unlinked && query.isEmpty { return library.snapshots }
-    return library.snapshots.filter { r in
-      let links = library.linked[r.id] ?? []
-      return (!unlinked || links.isEmpty)
-        && matches(
-          r.id, sources(r),
-          date(r.start_ms).formatted(
-            Date.ISO8601FormatStyle(timeZone: .current).year().month().day()),
-          links.map(\.label).joined(separator: " "))
-    }
-  }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Picker("", selection: $page) {
-          Text("\(tr("Notes","メモ"))  \(library.notes.count)").tag(Page.notes)
-          Text("\(tr("Saved audio","保存音声"))  \(library.snapshots.count)").tag(Page.recordings)
-          Text("\(tr("Speakers","話者"))  \(library.speakers.count)").tag(Page.speakers)
-        }.labelsHidden().pickerStyle(.segmented).fixedSize()
-        Spacer()
-        TextField(tr("Search", "検索"), text: $query).textFieldStyle(.roundedBorder).focused(
-          $searching
-        ).frame(maxWidth: 230)
-        Button {
-          revision += 1
-        } label: {
-          Image(systemName: "arrow.clockwise")
-        }.keyboardShortcut("r").help(tr("Refresh", "再読み込み"))
-        Button(action: settings) { Image(systemName: "gearshape") }.keyboardShortcut(",").help(
-          tr("Settings", "設定"))
-      }.padding(12)
-      Divider()
-      if page == .notes && results.failed {
-        Label(
-          tr(
-            "Full-text search failed. Showing metadata matches only.",
-            "本文を検索できないため、タイトルなどの一致のみ表示しています"), systemImage: "exclamationmark.triangle"
-        ).foregroundStyle(.orange).padding(6)
-      }
-      if failed || library.skipped > 0 {
-        Label(
-          failed
-            ? tr("Could not load library", "読み込みに失敗しました")
-            : tr("Skipped unreadable items", "読み込めない項目があります") + " (\(library.skipped))",
-          systemImage: "exclamationmark.triangle"
-        ).foregroundStyle(.orange).padding(6)
-      }
-      Group {
-        switch page {
-        case .notes: notePage(notes)
-        case .recordings: audioPage(recordings)
-        case .speakers: speakerPage
-        }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      PlayerBar(player: player, ja: ja, searching: searching)
-    }
-    .frame(minWidth: 740, minHeight: 440)
-    .onReceive(NotificationCenter.default.publisher(for: LibraryWindow.command)) { event in
-      switch event.object as? String {
-      case "f": searching = true
-      case "r": revision += 1
-      case ",": settings()
-      default: break
-      }
-    }
-    .overlay { if loading { ProgressView() } }
-    .onChange(of: page) {
-      query = ""
-      results = ("", [], false)
-      player.stopSample()
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-      event in
-      if (event.object as? NSWindow)?.identifier?.rawValue == "Library" { revision += 1 }
-    }
-    .task(id: revision) {
-      do {
-        var updated: Library = try await player.cli.decode(["list"])
-        try Task.checkCancellation()
-        updated.sort()
-        library = updated
-        failed = false
-        if let id = player.recording?.id, updated.recordings[id] == nil { player.close() }
-      } catch { if !Task.isCancelled { failed = true } }
-      if !Task.isCancelled { loading = false }
-    }
-    .task(id: "\(revision)-\(page)-\(query)") {
-      let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard page == .notes, !term.isEmpty else {
-        results = ("", [], false)
-        return
-      }
-      // Publish the filter and its full-text hits together so typing keeps the selection.
-      do {
-        try await Task.sleep(for: .milliseconds(200))
-        let ids: [String] = try await player.cli.decode(["search"], query: term)
-        try Task.checkCancellation()
-        results = (term, Set(ids), false)
-      } catch {
-        if !Task.isCancelled { results = (term, [], true) }
-      }
-    }
-    .onExitCommand {
-      query = ""
-      searching = false
-    }
-  }
-
-  private func grouped<T: Identifiable, Row: View>(
-    _ items: [T], time: (T) -> Int, @ViewBuilder row: @escaping (T) -> Row
-  ) -> some View {
-    let days = Dictionary(grouping: items) { Calendar.current.startOfDay(for: date(time($0))) }
-    return ForEach(days.keys.sorted(by: >), id: \.self) { day in
-      Section(
-        Calendar.current.isDateInToday(day)
-          ? tr("Today", "今日")
-          : Calendar.current.isDateInYesterday(day)
-            ? tr("Yesterday", "昨日") : day.formatted(date: .abbreviated, time: .omitted)
-      ) {
-        ForEach(days[day] ?? [], content: row)
-      }
-    }
-  }
-  private var empty: some View {
-    ContentUnavailableView(tr("No items", "該当する項目がありません"), systemImage: "tray")
-  }
-  private func notePage(_ items: [Note]) -> some View {
-    let selected = items.first { $0.id == selection } ?? items.first
-    return HSplitView {
-      VStack(alignment: .leading, spacing: 0) {
-        Toggle(tr("With audio", "保存音声あり"), isOn: $audioOnly).padding(10)
-        List(selection: $selection) {
-          grouped(items, time: library.time) { note in
-            let item = note.snapshot.flatMap { library.recordings[$0] }
-            VStack(alignment: .leading, spacing: 4) {
-              HStack {
-                Text(date(item?.start_ms ?? library.time(note)), style: .time)
-                if let item {
-                  Text(length(item.duration))
-                  if !item.complete {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                  }
-                } else {
-                  Text(tr("No audio", "原音なし"))
-                }
-              }.font(.caption).foregroundStyle(.secondary)
-              Text(note.label).fontWeight(.medium).lineLimit(2)
-            }.padding(.vertical, 4).tag(note.id)
-          }
-        }.listStyle(.sidebar)
-      }.frame(minWidth: 220, idealWidth: 270, maxWidth: 390)
-      if let selected {
-        detail(selected, selected.snapshot.flatMap { library.recordings[$0] })
-          .id(selected.id + (selected.snapshot ?? "")).frame(
-            minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+    if case .skip(let n) = key {
+      if player.sampling != nil {
+        player.seekSample(player.samplePosition + Double(n))
       } else {
-        empty
+        player.seek(player.position + Double(n))
       }
-    }.onChange(of: selected?.id, initial: true) { selection = selected?.id }
-  }
-
-  private func detail(_ note: Note, _ item: Recording?) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let item {
-        HStack {
-          Button {
-            player.play(item, title: note.label)
-          } label: {
-            Image(systemName: "play.fill")
-          }.buttonStyle(.borderedProminent)
-          Text("\(clockText(item.start_ms)) – \(clockText(item.end_ms))  ·  \(sources(item))")
-            .lineLimit(1)
-          if !item.complete {
-            Label(tr("Gaps", "欠損あり"), systemImage: "exclamationmark.triangle").foregroundStyle(
-              .orange)
-          }
+      return true
+    }
+    if let mode {
+      switch key {
+      case .escape: dismiss()
+      case .up, .down:
+        if !choices.isEmpty {
+          cursor = (cursor + choices.count + (key == .down ? 1 : -1)) % choices.count
         }
-        Divider()
+      case .enter:
+        if mode.fullText && results.query != query {
+          // Return may arrive during the debounce. Never open the stale selection.
+          pendingOpen = query
+        } else if choices.indices.contains(cursor) {
+          choices[cursor].run?()
+        }
+      case .quick: present(.quick)
+      case .help: present(.shortcuts)
+      case .search: present(.library)
+      default: return false
       }
-      NoteBody(note: note, item: item, player: player, revision: revision, ja: ja)
-    }.padding(18)
-  }
-
-  private func audioPage(_ items: [Recording]) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Toggle(tr("Without notes", "メモ未作成"), isOn: $unlinked).padding(10)
-      List {
-        grouped(items, time: { $0.end_ms }) { r in
-          let links = library.linked[r.id] ?? []
-          HStack(spacing: 14) {
-            Button {
-              player.play(r, title: links.first?.label ?? sources(r))
-            } label: {
-              Image(systemName: "play.circle.fill").font(.title2)
-            }.buttonStyle(.borderless)
-            Text("\(clockText(r.start_ms)) – \(clockText(r.end_ms))").monospacedDigit()
-            Text(length(r.duration)).foregroundStyle(.secondary)
-            if !r.complete {
-              Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(
-                tr("Missing audio", "一部欠損"))
-            }
-            VStack(alignment: .leading) {
-              ForEach(links) { note in
-                Button(note.label) {
-                  query = ""
-                  audioOnly = false
-                  selection = note.id
-                  page = .notes
-                }.buttonStyle(.link).lineLimit(1)
-              }
-              Text(sources(r)).foregroundStyle(.secondary).lineLimit(1)
-            }
-          }.padding(.vertical, 5)
-        }
-      }.overlay { if items.isEmpty { empty } }
+      return true
     }
-  }
-  private var speakerPage: some View {
-    let items = library.speakers.filter { matches($0.id, $0.name) }
-    return List(items) { sp in
-      HStack {
-        Text(sp.name).fontWeight(.medium)
-        Text(sp.id).foregroundStyle(.secondary)
-        Spacer()
-        if let updated = sp.updated {
-          Text(date(updated).formatted(date: .abbreviated, time: .shortened)).foregroundStyle(
-            .secondary)
-          if let seconds = sp.seconds { Text(length(seconds)).monospacedDigit() }
-          SampleButton(player: player, id: sp.id, ja: ja)
-        } else {
-          Text(tr("No sample", "音声なし")).foregroundStyle(.secondary)
-        }
-      }.padding(.vertical, 6)
-    }.overlay { if items.isEmpty { empty } }
-  }
-}
-
-private struct NoteBody: View {
-  let note: Note
-  let item: Recording?
-  let player: Playback
-  let revision: Int
-  let ja: Bool
-  @ViewState private var content: AttributedString?
-  @ViewState private var original: AttributedString?
-  @ViewState private var expanded = false
-
-  // Only fold recognized single-line fields. Expanding restores the exact Markdown.
-  nonisolated private static func render(_ body: String, item: Recording?) -> (
-    AttributedString, AttributedString?
-  ) {
-    let full = item?.linkedText(body) ?? AttributedString(body)
-    let pattern =
-      #"(?m)^[ \t*`-]*(?:snapshot_id|archived_range|requested_range|listened_ranges|coverage|silence_skipped|listening_route|sources|gaps)[ *`]*[:：=].*(?:\r?\n|$)"#
-    let summary = body.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-    guard summary != body, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      return (full, nil)
-    }
-    return (item?.linkedText(summary) ?? AttributedString(summary), full)
-  }
-  var body: some View {
-    ScrollView {
-      DisclosureGroup(ja ? "詳細情報" : "Details", isExpanded: $expanded) {
-        VStack(alignment: .leading) {
-          Text(note.id)
-          if let id = note.snapshot { Text(id) }
-          if let item {
-            Text(item.archived_range.joined(separator: " – "))
-            ForEach(item.gaps.indices, id: \.self) { Text(item.gaps[$0].joined(separator: "  ")) }
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-      }.font(.caption).foregroundStyle(.secondary)
-      if let content {
-        Text(expanded ? (original ?? content) : content).padding(.top, 10).lineSpacing(5)
-          .textSelection(.enabled).frame(
-            maxWidth: .infinity, alignment: .leading
-          )
-          .environment(
-            \.openURL,
-            OpenURLAction { url in
-              guard let item, url.scheme == "listen", let offset = Double(url.lastPathComponent)
-              else { return .discarded }
-              player.play(item, title: note.label, at: offset)
-              return .handled
-            })
+    switch key {
+    case .quick: present(.quick)
+    case .help: present(.shortcuts)
+    case .search: present(.library)
+    case .actions: if row != nil { present(.actions) }
+    case .copyBody:
+      guard let row, row.note != nil, let view = memory.textView, view.window != nil,
+        view.identifier?.rawValue == row.id
+      else { return false }
+      copy(view.string.trimmingCharacters(in: .newlines))
+    case .settings: recorder.settings()
+    case .drafts: recorder.showDrafts()
+    case .reload: refresh()
+    case .sidebar:
+      hidden.toggle()
+      if hidden && (focus == .list || focus == .filter) { focus = .detail }
+    case .panes:
+      if hidden {
+        hidden = false
+        focus = .list
+      } else if focus == .list || focus == .filter {
+        restore(.detail)
       } else {
-        ProgressView()
+        focus = .list
       }
-    }.task(id: "\(revision)-\(item?.id ?? "")") {
-      do {
-        let body: String = try await player.cli.decode(["note", note.id])
-        let rendered = await Task.detached { Self.render(body, item: item) }
-          .value
-        try Task.checkCancellation()
-        (content, original) = rendered
-      } catch {
-        if !Task.isCancelled {
-          original = nil
-          content = AttributedString(ja ? "メモを読み込めません" : "Cannot read note")
-        }
+    case .find:
+      if row?.note != nil {
+        if !finding { findOrigin = memory.readerFocused ? .detail : focus }
+        finding = true
+        focus = .find
+      } else {
+        hidden = false
+        focus = .filter
       }
+    case .next, .previous, .enter, .backEnter:
+      if finding && (focus == .find || key == .next || key == .previous) {
+        find.move(key == .next || key == .enter ? 1 : -1)
+      } else if key == .enter && focus == .filter {
+        focus = .list
+      } else {
+        return false
+      }
+    case .number(let index):
+      if rows.indices.contains(index) { select(rows[index]) }
+    case .up, .down:
+      guard !hidden, focus == .list || focus == .filter, !rows.isEmpty else { return false }
+      let index = rows.firstIndex { $0.id == row?.id } ?? 0
+      select(rows[max(0, min(rows.count - 1, index + (key == .down ? 1 : -1)))])
+    case .escape:
+      if finding {
+        closeFind()
+      } else if !tab.query.isEmpty {
+        tab.query = ""
+      } else if focus == .filter {
+        focus = .list
+      } else if tab.filter {
+        tab.filter = false
+      }
+    case .space, .play, .skip: return false
+    case .hints: break
     }
-  }
-}
-
-private struct SampleButton: View {
-  @ObservedObject var player: Playback
-  let id: String
-  let ja: Bool
-  var body: some View {
-    let active = player.sampling == id
-    if player.failedSample == id {
-      Text(ja ? "試聴できません" : "Sample unavailable").foregroundStyle(.orange)
-    }
-    Button {
-      player.preview(id)
-    } label: {
-      Label(
-        active ? (ja ? "停止" : "Stop") : (ja ? "試聴" : "Listen"),
-        systemImage: active ? "stop.fill" : "play.fill")
-    }.buttonStyle(.bordered)
-  }
-}
-
-private struct PlayerBar: View {
-  @ObservedObject var player: Playback
-  let ja: Bool
-  let searching: Bool
-  @ViewState private var dragging: Double?
-  var body: some View {
-    if player.failed {
-      Label(ja ? "音声を再生できません" : "Cannot play audio", systemImage: "exclamationmark.triangle")
-        .foregroundStyle(.orange)
-    }
-    if let item = player.recording {
-      Divider()
-      HStack(spacing: 12) {
-        VStack(alignment: .leading) {
-          Text(player.title).fontWeight(.medium).lineLimit(1)
-          Text(date(item.start_ms), style: .date).font(.caption).foregroundStyle(.secondary)
-        }.frame(width: 150, alignment: .leading)
-        Button {
-          player.seek(player.position - 5)
-        } label: {
-          Image(systemName: "gobackward.5")
-        }
-        Button {
-          player.toggle()
-        } label: {
-          Image(systemName: player.playing && player.sampling == nil ? "pause.fill" : "play.fill")
-        }.keyboardShortcut(searching ? nil : KeyboardShortcut(.space, modifiers: []))
-        Button {
-          player.seek(player.position + 5)
-        } label: {
-          Image(systemName: "goforward.5")
-        }
-        Text(clockText(item.start_ms + Int((dragging ?? player.position) * 1000)))
-        Slider(
-          value: Binding(get: { dragging ?? player.position }, set: { dragging = $0 }),
-          in: 0...item.duration
-        ) { active in
-          if !active, let dragging {
-            player.seek(dragging)
-            self.dragging = nil
-          }
-        }
-        Text(clockText(item.end_ms))
-        Picker("", selection: $player.speed) {
-          ForEach([Float(1), 1.25, 1.5], id: \.self) { rate in
-            Text("\(rate.formatted())×").tag(rate)
-          }
-        }.labelsHidden().frame(width: 78)
-      }.monospacedDigit().buttonStyle(.borderless).padding(12)
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-          player.tick()
-        }
-    }
+    return true
   }
 }
