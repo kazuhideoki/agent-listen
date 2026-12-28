@@ -111,9 +111,9 @@ struct PlayerBar: View {
           ToolButton("gobackward.5", tr("Back 5s", "5秒戻る") + "  ⌘⌥←") {
             player.seek(player.position - 5)
           }
-          let active = player.playing && player.sampling == nil
+          let active = player.recordingActive
           Button {
-            player.toggle()
+            player.toggleRecording()
           } label: {
             Image(systemName: active ? "pause.fill" : "play.fill")
               .foregroundStyle(.white).frame(width: 36, height: 36).background(

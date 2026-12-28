@@ -69,10 +69,10 @@ struct PlayControl: View {
   let title: String
   let ja: Bool
   var body: some View {
-    let active = player.recording?.id == item.id && player.playing && player.sampling == nil
+    let active = player.recording?.id == item.id && player.recordingActive
     Button {
       if player.recording?.id == item.id {
-        player.toggle()
+        player.toggleRecording()
       } else {
         player.play(item, title: title)
       }

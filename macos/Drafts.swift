@@ -8,7 +8,10 @@ struct DraftRow: Decodable, Identifiable, Equatable {
     let start_ms, end_ms: Int
   }
   let parts: [Part]?
-  var sampleID: String { "draft:\(id):\(start_ms):\(preview_end)" }
+  // The CLI uses draft ID + first segment index as the stable row identity.
+  // A pending draft and its first paragraph share it. Timing may change on
+  // refresh, but a playing or paused preview retains its original WAV.
+  var sampleID: String { "draft:" + id }
   func request(_ part: Part? = nil) -> [String] {
     [
       "draft-audio", "--", draft, String(part?.start_ms ?? start_ms),

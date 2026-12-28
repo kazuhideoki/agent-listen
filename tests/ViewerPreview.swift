@@ -120,7 +120,7 @@ struct ViewerPreview {
       return
     case "drafts":
       let samples = ["次のデザインレビューは木曜日です。", "保存音声の一覧から関連するメモを開けます。", "検索と再生の流れを確認しましょう。", "", ""]
-      let rows: [Object] = samples.enumerated().map { i, s in
+      var rows: [Object] = samples.enumerated().map { i, s in
         let ms = start + i * 15000
         return [
           "id": "row-\(i)", "draft": "fake", "source": i % 2 == 0 ? source : "microphone",
@@ -131,6 +131,14 @@ struct ViewerPreview {
           "status": ["ready", "ready", "ready", "failed", "pending"][i], "available": i != 0,
           "start_ms": ms, "end_ms": ms + 13000, "preview_end": ms + 13000, "text": s,
         ]
+      }
+      if ProcessInfo.processInfo.environment["VIEWER_TEST_PENDING"] == "1" {
+        rows[2]["status"] = "pending"
+        rows[2]["text"] = ""
+        rows[2]["start_ms"] = start + 29000
+        rows[2]["preview_end"] = start + 44000
+        rows[2]["end_ms"] = start + 44000
+        rows[2]["parts"] = []
       }
       let count = Int(ProcessInfo.processInfo.environment["VIEWER_TEST_EXTRA_ROWS"] ?? "0") ?? 0
       let extra: [Object] = (0..<count).map { index in
@@ -349,6 +357,7 @@ struct ViewerPreview {
     window.setContentSize(window.contentView!.fittingSize)
     try await snap("status")
     unsetenv("VIEWER_TEST_EXTRA_ROWS")
+    unsetenv("VIEWER_TEST_PENDING")
     window.contentView = NSHostingView(
       rootView: LocalDrafts(recorder: recorder, player: player, close: {}))
     window.setContentSize(.init(width: 820, height: 640))
@@ -369,7 +378,14 @@ struct ViewerPreview {
       sample.matches(source: source, words: words)
         && !sample.matches(source: "microphone", words: words)
         && !sample.matches(source: "", words: words + ["missing"]), "Draft filters must combine")
-    player.preview(sample.sampleID, request: sample.request())
+    setenv("VIEWER_TEST_PENDING", "1", 1)
+    try await key("r")
+    let pendingRows: [DraftRow] = try await cli.decode(["drafts"])
+    let pending = pendingRows[2]
+    try check(
+      pending.status == "pending" && pending.request() != sample.request(),
+      "Invalid pending fixture")
+    player.preview(pending.sampleID, request: pending.request())
     _ = window.route?(.space)
     try await settle(450)
     try check(
@@ -383,6 +399,13 @@ struct ViewerPreview {
     try check(
       player.samplePaused && paused > 0 && abs(paused - player.samplePosition) < 0.04,
       "Space must pause without resetting playback")
+    unsetenv("VIEWER_TEST_PENDING")
+    try await key("r")
+    try await settle()
+    try check(
+      player.sampling == sample.sampleID && player.samplePaused
+        && abs(player.samplePosition - paused) < 0.04,
+      "Processing a pending draft lost its paused audio or position")
     try await key(" ", [], 49)
     try await settle(200)
     try check(
@@ -402,6 +425,16 @@ struct ViewerPreview {
       (window.firstResponder as? NSTextView)?.isEditable != true,
       "Esc did not dismiss the draft filter")
     player.recording = recording
+    player.preview(sample.sampleID, request: sample.request())
+    player.togglePreview()
+    try check(!player.playing && player.samplePaused, "Expected two paused players")
+    player.toggleRecording()
+    try await settle()
+    try check(
+      player.recordingActive && player.sampling == nil && !player.failed,
+      "One press of the recording button should end the preview and start saved audio")
+    player.toggleRecording()
+    try check(!player.playing, "The recording button should also pause")
     func timeline(_ root: NSView) -> NSScrollView? {
       if let view = root as? NSScrollView, view.bounds.height > 200 { return view }
       for child in root.subviews { if let scroll = timeline(child) { return scroll } }

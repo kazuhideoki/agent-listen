@@ -130,8 +130,17 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
       stopSample()
       return
     }
+    toggleRecording()
+  }
+
+  // A saved-audio button shows Play whenever a preview owns the audio device.
+  // One press should start the recording even if both players were paused.
+  var recordingActive: Bool { playing && sampling == nil }
+  func toggleRecording() {
     guard recording != nil else { return }
-    playing.toggle()
+    let startRecording = !recordingActive
+    stopSample(resumeMeeting: false)
+    playing = startRecording
     if !playing { current?.pause() } else if current == nil { seek(position) } else { resume() }
   }
 
