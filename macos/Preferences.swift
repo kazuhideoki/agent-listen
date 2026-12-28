@@ -17,56 +17,94 @@ enum SettingsPage: Int, CaseIterable {
   @Published var page = SettingsPage.general
 }
 
+// Keep the recorder's last snapshot as the compare-and-swap baseline. Merge
+// independent edits per field and per source, never replacing a newer list.
+struct SettingsForm {
+  private(set) var previous: Object = [:]
+  var values: [String: String] = [:]
+  var sources: [String] = []
+  var transcription = false
+  private(set) var conflicts: Set<String> = []
+
+  private static let strings = ["language", "locale", "model"]
+  private static let numbers = ["retention_days", "max_gb"]
+  static let folders = ["data", "recordings", "drafts", "snapshots", "notes", "speakers", "cache"]
+
+  private static func fields(_ config: Object) -> [String: String] {
+    let paths = config["paths"] as? [String: String] ?? [:]
+    var fields: [String: String] = [:]
+    for key in folders { fields[key + "_dir"] = paths[key + "_dir"] ?? "" }
+    for key in strings + numbers { fields[key] = text(config[key]) }
+    return fields
+  }
+
+  mutating func update(_ current: Object) {
+    guard !current.isEmpty, !(previous as NSDictionary).isEqual(to: current) else { return }
+    let old = Self.fields(previous)
+    for (key, value) in Self.fields(current) {
+      if previous.isEmpty || values[key] == old[key] || values[key] == value {
+        values[key] = value
+        conflicts.remove(key)
+      } else if value != old[key] {
+        conflicts.insert(key)
+      }
+    }
+    let oldSources = Set(previous["sources"] as? [String] ?? [])
+    let latest = current["sources"] as? [String] ?? []
+    let removed = oldSources.subtracting(sources)
+    sources =
+      latest.filter { !removed.contains($0) }
+      + sources.filter { !oldSources.contains($0) && !latest.contains($0) }
+    if previous.isEmpty || (previous["transcription"] as? Bool) == transcription {
+      transcription = current["transcription"] as? Bool == true
+    }
+    previous = current
+  }
+
+  mutating func resolve(keepEdits: Bool) {
+    if !keepEdits {
+      let latest = Self.fields(previous)
+      for key in conflicts { values[key] = latest[key] }
+    }
+    conflicts.removeAll()
+  }
+
+  var request: Data? {
+    guard !previous.isEmpty, conflicts.isEmpty else { return nil }
+    var next = previous
+    for key in Self.strings { next[key] = values[key] }
+    for key in Self.numbers { next[key] = Int(values[key] ?? "") ?? 0 }
+    var paths: [String: String] = [:]
+    for key in Self.folders { paths[key + "_dir"] = values[key + "_dir"] ?? "" }
+    next["paths"] = paths
+    next["sources"] = sources
+    next["transcription"] = transcription
+    return json(["previous": previous, "next": next])
+  }
+}
+
 struct Preferences: View {
   @ObservedObject var recorder: Recorder
   @ObservedObject var navigation: SettingsNavigation
-  let current: Object
-  let paths: Object
-  let ja: Bool
+  private var paths: Object { recorder.status["paths"] as? Object ?? [:] }
+  private var ja: Bool { recorder.ja }
   let close: () -> Void
-  @ViewState private var values: [String: String]
-  @ViewState private var sources: [String]
-  @ViewState private var transcription: Bool
+  @ViewState private var form = SettingsForm()
+  @ViewState private var numbers = false
   @ViewState private var saving = false
   @ViewState private var error: String?
   @ViewState private var discoveryError: String?
   @ViewState private var revision = 0
   @ViewState private var report: Object?
   @ViewState private var doctorError: String?
-  private let keys = ["data", "recordings", "drafts", "snapshots", "notes", "speakers", "cache"]
-
-  init(recorder: Recorder, navigation: SettingsNavigation, close: @escaping () -> Void) {
-    self.recorder = recorder
-    self.navigation = navigation
-    let current = recorder.config
-    self.current = current
-    paths = recorder.status["paths"] as? Object ?? [:]
-    ja = recorder.ja
-    self.close = close
-    var initial = current["paths"] as? [String: String] ?? [:]
-    for k in ["language", "locale", "retention_days", "max_gb", "model"] {
-      initial[k] = text(current[k])
-    }
-    _values = State(initialValue: initial)
-    _sources = State(initialValue: recorder.configured)
-    _transcription = State(initialValue: recorder.enabled)
-  }
-
   private func tr(_ en: String, _ jp: String) -> String { ja ? jp : en }
   private func binding(_ key: String) -> Binding<String> {
-    Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
+    Binding(get: { form.values[key] ?? "" }, set: { form.values[key] = $0 })
   }
   private func save() {
-    guard !saving, !current.isEmpty else { return }
-    var config = current
-    for k in ["language", "locale", "model"] { config[k] = values[k] }
-    for k in ["retention_days", "max_gb"] { config[k] = Int(values[k] ?? "") ?? 0 }
-    var folders = [String: String]()
-    for k in keys { folders[k + "_dir"] = values[k + "_dir"] ?? "" }
-    config["paths"] = folders
-    config["sources"] = sources
-    config["transcription"] = transcription
-    guard let data = json(["previous": current, "next": config]) else { return }
+    guard !saving, !recorder.config.isEmpty else { return }
+    form.update(recorder.config)
+    guard let data = form.request else { return }
     saving = true
     error = nil
     Task {
@@ -93,7 +131,8 @@ struct Preferences: View {
             navigation.page = page
           } label: {
             HStack(spacing: 10) {
-              Image(systemName: page.icon).frame(width: 18)
+              Image(systemName: page.icon).frame(width: 24).opacity(numbers ? 0 : 1)
+                .overlay { if numbers { KeyHint("⌘\(page.rawValue + 1)") } }
               Text(page.label(ja)).font(.system(size: 14, weight: selected ? .semibold : .regular))
               Spacer()
             }.padding(.horizontal, 10).frame(height: 38)
@@ -121,6 +160,19 @@ struct Preferences: View {
             }
           }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
         }.id(navigation.page)
+          .disabled(recorder.config.isEmpty && navigation.page != .diagnostics)
+        if !form.conflicts.isEmpty {
+          HStack {
+            Text(
+              tr("Also changed elsewhere", "ほかの操作で変更されました") + "  "
+                + form.conflicts.sorted().joined(separator: ", ")
+            )
+            .font(Theme.small).foregroundStyle(Theme.warning)
+            Spacer()
+            Button(tr("Use latest", "最新の値を使う")) { form.resolve(keepEdits: false) }
+            Button(tr("Keep edits", "編集を残す")) { form.resolve(keepEdits: true) }
+          }.buttonStyle(ControlStyle()).padding(12).background(Theme.warningSurface)
+        }
         if let error {
           InlineNotice(message: error, ja: ja, retry: save, dismiss: { self.error = nil }).padding(
             12)
@@ -131,15 +183,20 @@ struct Preferences: View {
           Spacer()
           Button(tr("Cancel", "キャンセル"), action: close).buttonStyle(ControlStyle())
           Button(tr("Save", "保存"), action: save).buttonStyle(ControlStyle(kind: .primary))
-            .disabled(current.isEmpty).keyboardShortcut(.defaultAction)
+            .disabled(recorder.config.isEmpty || !form.conflicts.isEmpty).keyboardShortcut(
+              .defaultAction)
         }.padding(.horizontal, 24).frame(height: 64)
       }
     }.frame(width: 760, height: 560).themed().disabled(saving)
+      .onChange(of: recorder.config as NSDictionary, initial: true) {
+        form.update(recorder.config)
+      }
       .background(
         WindowCommands { key in
           switch key {
           case .escape: if !saving { close() }
           case .drafts: recorder.showDrafts()
+          case .hints(let show): numbers = show
           case .number(let index):
             if let page = SettingsPage(rawValue: index) { navigation.page = page }
           case .reload: revision += 1
@@ -211,7 +268,7 @@ struct Preferences: View {
   }
 
   private var sourceKeys: [String] {
-    let keys = Set(recorder.apps.keys).union(sources).union(recorder.configured).subtracting([
+    let keys = Set(recorder.apps.keys).union(form.sources).union(recorder.configured).subtracting([
       "microphone"
     ])
     return ["microphone"]
@@ -229,8 +286,8 @@ struct Preferences: View {
             "Apple Speech may download language assets on first use.",
             "初回はApple Speechの言語データをダウンロードする場合があります。")
         ) {
-          Toggle(tr("Local transcription", "下書き"), isOn: $transcription).labelsHidden().toggleStyle(
-            .switch)
+          Toggle(tr("Local transcription", "下書き"), isOn: $form.transcription).labelsHidden()
+            .toggleStyle(TrackSwitch())
         }
         line
         row(tr("Speech locale", "認識言語"), "ja-JP / en-US") { input("locale", tr("Locale", "認識言語")) }
@@ -266,12 +323,12 @@ struct Preferences: View {
             Toggle(
               recorder.sourceName(key),
               isOn: Binding(
-                get: { sources.contains(key) },
+                get: { form.sources.contains(key) },
                 set: { enabled in
-                  if enabled && !sources.contains(key) { sources.append(key) }
-                  if !enabled { sources.removeAll { $0 == key } }
+                  if enabled && !form.sources.contains(key) { form.sources.append(key) }
+                  if !enabled { form.sources.removeAll { $0 == key } }
                 })
-            ).labelsHidden().toggleStyle(.switch)
+            ).labelsHidden().toggleStyle(TrackSwitch())
           }
         }
       }.panel()
@@ -296,7 +353,7 @@ struct Preferences: View {
       )
       .foregroundStyle(Theme.muted).font(.system(size: 13)).fixedSize(
         horizontal: false, vertical: true)
-      ForEach(Array(keys.enumerated()), id: \.offset) { i, key in
+      ForEach(Array(SettingsForm.folders.enumerated()), id: \.offset) { i, key in
         let field = key + "_dir"
         VStack(alignment: .leading, spacing: 8) {
           HStack {
@@ -323,7 +380,7 @@ struct Preferences: View {
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
     panel.beginSheetModal(for: window) { response in
-      if response == .OK { values[key] = panel.url?.path }
+      if response == .OK { form.values[key] = panel.url?.path }
     }
   }
 

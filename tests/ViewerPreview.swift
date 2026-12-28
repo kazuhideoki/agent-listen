@@ -341,9 +341,27 @@ struct ViewerPreview {
     }
     unsetenv("VIEWER_TEST_EXTRA_ROWS")
     let navigation = SettingsNavigation()
+    recorder.status = [:]
+    navigation.page = .diagnostics
     window.contentView = NSHostingView(
       rootView: Preferences(recorder: recorder, navigation: navigation, close: {}))
     window.setContentSize(.init(width: 760, height: 560))
+    try await settle()
+    recorder.status = status
+    try await settle()
+    try await key("2")
+    try check(navigation.page == .recording, "Could not switch settings after delayed config")
+    _ = window.route?(.hints(true))
+    try await snap("settings-hints")
+    _ = window.route?(.hints(false))
+    var changed = recorder.config
+    changed["transcription"] = false
+    changed["sources"] = ["microphone"]
+    recorder.status["config"] = changed
+    window.appearance = NSAppearance(named: .darkAqua)
+    try await snap("settings-updated")
+    window.appearance = NSAppearance(named: .aqua)
+    recorder.status = status
     for page in SettingsPage.allCases {
       navigation.page = page
       try await snap("settings-\(page.rawValue)")

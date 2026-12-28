@@ -92,6 +92,33 @@ struct ControlStyle: ButtonStyle {
   }
 }
 
+// The native inactive-window switch loses its tint. Keep the on state
+// distinguishable while exposing the native switch to assistive technology.
+struct TrackSwitch: ToggleStyle {
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
+  func makeBody(configuration: Configuration) -> some View {
+    Button {
+      configuration.isOn.toggle()
+    } label: {
+      Capsule()
+        .fill(configuration.isOn ? Theme.action : Theme.muted.opacity(0.40))
+        .frame(width: 38, height: 22)
+        .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+          Circle().fill(.white).frame(width: 18, height: 18)
+            .shadow(color: .black.opacity(0.16), radius: 1, y: 1).padding(2)
+        }
+        .animation(reduced ? nil : .easeOut(duration: 0.14), value: configuration.isOn)
+        .frame(height: Theme.control).contentShape(Rectangle())
+        .opacity(enabled ? 1 : 0.5)
+    }.buttonStyle(.plain)
+      .accessibilityRepresentation {
+        Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+      }
+  }
+}
+
 struct ToolButton: View {
   let icon: String
   let label: String

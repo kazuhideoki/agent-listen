@@ -125,6 +125,38 @@ struct ViewerChecks {
     precondition(recorder.tone == .active && recorder.title().1 == "Recording")
     recorder.status["sources"] = ["microphone": "Audio stream stalled"]
     precondition(recorder.tone == .warning)
+    var form = SettingsForm()
+    form.update([:])
+    precondition(form.request == nil)
+    var current: Object = [
+      "language": "ja", "locale": "ja-JP", "retention_days": 7, "max_gb": 10, "model": "m",
+      "sources": ["microphone", "application:a"], "transcription": true, "schema_version": 1,
+      "paths": ["notes_dir": "/original"],
+    ]
+    form.update(current)
+    precondition(form.request != nil && form.transcription && form.values["retention_days"] == "7")
+    form.values["max_gb"] = "20"
+    form.sources = ["application:a", "application:b"]
+    current["sources"] = ["microphone", "application:c"]
+    current["transcription"] = false
+    current["paths"] = ["notes_dir": "/changed"]
+    form.update(current)
+    form.update(current)  // A heartbeat must not replace the edited fields.
+    let request = decode(form.request!)!
+    precondition((request["previous"] as! NSDictionary).isEqual(to: current))
+    let next = request["next"] as! Object
+    precondition(next["max_gb"] as? Int == 20 && next["transcription"] as? Bool == false)
+    precondition(next["sources"] as? [String] == ["application:c", "application:b"])
+    precondition((next["paths"] as? Object)?["notes_dir"] as? String == "/changed")
+    current["max_gb"] = 30
+    form.update(current)
+    precondition(form.conflicts == ["max_gb"] && form.request == nil)
+    form.resolve(keepEdits: true)
+    precondition(form.values["max_gb"] == "20" && form.request != nil)
+    current["max_gb"] = 40
+    form.update(current)
+    form.resolve(keepEdits: false)
+    precondition(form.values["max_gb"] == "40" && form.sources.contains("application:b"))
     let query = String(repeating: "検索 ", count: 20000)
     let echo: String = try await cli.decode(["echo"], query: query)
     precondition(echo == query)
