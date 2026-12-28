@@ -232,6 +232,45 @@ fn covered(ranges: &Coverage, source: &str, span: Span) -> bool {
     })
 }
 
+// Group only consecutive segments of a single draft. Retain the individual
+// times and never bridge an audio gap or an omitted (e.g. imported) segment.
+struct Paragraph {
+    first: usize,
+    span: Span,
+    parts: Vec<Span>,
+    text: String,
+    available: bool,
+}
+
+impl Paragraph {
+    fn continues(&self, index: usize, part: Span) -> bool {
+        self.first + self.parts.len() == index
+            && part.start_ms >= self.span.end_ms
+            && part.start_ms - self.span.end_ms < 2_000
+            && part.end_ms - self.span.start_ms <= 15_000
+            && !self.text.is_empty()
+            && !self
+                .text
+                .trim_end()
+                .ends_with(['。', '！', '？', '.', '!', '?'])
+    }
+
+    fn append(&mut self, part: Span, text: &str) {
+        // Apple Speech strips surrounding whitespace. Restore word boundaries
+        // for Latin text without inserting spaces between Japanese fragments.
+        if self
+            .text
+            .ends_with(|c: char| c.is_ascii_alphanumeric() || c == ',')
+            && text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        {
+            self.text.push(' ');
+        }
+        self.text.push_str(text);
+        self.span.end_ms = part.end_ms;
+        self.parts.push(part);
+    }
+}
+
 // The viewer needs every segment in a rolling window, including rows which do
 // not yet have text. The CLI search has a different result limit and ordering.
 pub fn recent(l: &Layout, window: Span) -> Result<Value> {
@@ -269,6 +308,7 @@ pub fn recent(l: &Layout, window: Span) -> Result<Value> {
                 text: String::new(),
             });
         }
+        let mut paragraphs: Vec<Paragraph> = vec![];
         for (index, segment) in segments.into_iter().enumerate() {
             let raw = Span {
                 start_ms: segment.start_ms,
@@ -287,11 +327,41 @@ pub fn recent(l: &Layout, window: Span) -> Result<Value> {
                 start_ms: part.start_ms,
                 end_ms: part.end_ms.min(part.start_ms + 120_000),
             };
-            items.push(
-                json!({"id":format!("{id}:{index}"),"draft":id,"source":source,
-                "start_ms":part.start_ms,"end_ms":part.end_ms,"preview_end":preview.end_ms,
-                "available":covered(&audio,&source,preview),"status":status,"text":segment.text}),
-            );
+            let available = covered(&audio, &source, preview);
+            if status == "ready"
+                && !segment.text.is_empty()
+                && let Some(last) = paragraphs.last_mut()
+                && last.continues(index, part)
+                && last.available == available
+                && (!available
+                    || covered(
+                        &audio,
+                        &source,
+                        Span {
+                            start_ms: last.span.start_ms,
+                            end_ms: part.end_ms,
+                        },
+                    ))
+            {
+                last.append(part, &segment.text);
+            } else {
+                paragraphs.push(Paragraph {
+                    first: index,
+                    span: part,
+                    parts: vec![part],
+                    text: segment.text,
+                    available,
+                });
+            }
+        }
+        for paragraph in paragraphs {
+            let Span { start_ms, end_ms } = paragraph.span;
+            items.push(json!({
+                "id":format!("{id}:{}",paragraph.first),"draft":id,"source":source,
+                "start_ms":start_ms,"end_ms":end_ms,"preview_end":end_ms.min(start_ms + 120_000),
+                "available":paragraph.available,"status":status,"text":paragraph.text,
+                "parts":paragraph.parts,
+            }));
         }
     }
     items.sort_by_key(|s| s["start_ms"].as_i64());

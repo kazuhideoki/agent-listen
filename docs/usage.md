@@ -11,7 +11,7 @@ The sidebar filter, Quick open and Search library match **all** whitespace-separ
 | ⌘P | Open a note, recording, speaker or Local drafts |
 | ⌘K | Search actions for the current item, including Copy Markdown and Reveal in Finder |
 | ⌘/ | Search shortcut names and keys |
-| ⌘F | Find in the open note, or focus the sidebar filter on other tabs |
+| ⌘F | Find in the open note, filter Local drafts, or focus the sidebar filter on other tabs |
 | ⌘G / ⌘⇧G | Next / previous match. Return and Shift-Return also work in the find field |
 | ⌘⇧F | Search the library with highlighted excerpts |
 | ⌘1–9 / ⌘0 | Select the first ten results. Hold ⌘ to see numbers. In Settings, ⌘1–5 changes pages |
@@ -25,7 +25,9 @@ The sidebar filter, Quick open and Search library match **all** whitespace-separ
 
 The player remains attached to the audio you started while you browse other items. Select its title to return to the recording. The information button on a note shows its IDs and folded technical fields. Copy Markdown preserves the original file contents. Copy plain text uses the rendered body.
 
-Local drafts refresh every five seconds. A ready row can still have expired audio. Pending, failed, silent and empty rows describe transcription, independently of audio availability. A preview plays up to two minutes of the selected segment. Retry requests go through the recorder. No draft editing is available.
+Local drafts show the last 12 hours and refresh every five seconds. Combine the source filter with ⌘F to find paragraphs containing all search terms. Esc closes the search first. Consecutive speech in one draft is grouped for up to 15 seconds, stopping at sentence boundaries, pauses of two seconds or more, and changes in audio availability. Select the time to preview a paragraph or use its segment menu for a shorter interval. Space and ⌘⌥P pause and resume the current preview. When no draft is playing or paused, ⌘⌥P controls the library player.
+
+A ready row can still have expired audio. Pending, failed, silent and empty rows describe transcription, independently of audio availability. A preview plays up to two minutes of the selected segment. Retry requests go through the recorder. No draft editing is available.
 
 In Settings → Recording, choose the microphone and applications, then save. Adding a source or enabling transcription still requires confirmation. Settings → Diagnostics shows the latest local checks and links recording failures to their sources.
 

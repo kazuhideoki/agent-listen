@@ -93,12 +93,38 @@ struct ViewerPreview {
           ["id": "2026-12/0.md", "excerpt": "次回は検索と再生の流れを確認する。", "matched": matching] as Object
         ]
       }
+    case "draft-audio", "play":
+      // A five-second silent mono PCM WAV. Never read or play real recordings.
+      var wav = Data()
+      func field<T: FixedWidthInteger>(_ n: T) {
+        withUnsafeBytes(of: n.littleEndian) { wav.append(contentsOf: $0) }
+      }
+      let size = UInt32(16_000 * 2 * 5)
+      wav.append(contentsOf: "RIFF".utf8)
+      field(size + 36)
+      wav.append(contentsOf: "WAVEfmt ".utf8)
+      field(UInt32(16))
+      field(UInt16(1))
+      field(UInt16(1))
+      field(UInt32(16_000))
+      field(UInt32(32_000))
+      field(UInt16(2))
+      field(UInt16(16))
+      wav.append(contentsOf: "data".utf8)
+      field(size)
+      wav.append(Data(count: Int(size)))
+      FileHandle.standardOutput.write(wav)
+      return
     case "drafts":
       let samples = ["次のデザインレビューは木曜日です。", "保存音声の一覧から関連するメモを開けます。", "検索と再生の流れを確認しましょう。", "", ""]
       let rows: [Object] = samples.enumerated().map { i, s in
         let ms = start + i * 15000
         return [
           "id": "row-\(i)", "draft": "fake", "source": i % 2 == 0 ? source : "microphone",
+          "parts": i == 2
+            ? [
+              ["start_ms": ms, "end_ms": ms + 5000], ["start_ms": ms + 5200, "end_ms": ms + 13000],
+            ] : [],
           "status": ["ready", "ready", "ready", "failed", "pending"][i], "available": i != 0,
           "start_ms": ms, "end_ms": ms + 13000, "preview_end": ms + 13000, "text": s,
         ]
@@ -312,6 +338,54 @@ struct ViewerPreview {
     window.setContentSize(.init(width: 820, height: 640))
     try await settle()
     try await snap("drafts")
+    try check(window.route?(.space) == false, "Idle draft window swallowed Space")
+    let recording = player.recording
+    try await key("p", [.command, .option])
+    try check(player.playing, "Library player did not receive the draft window shortcut")
+    try await key("p", [.command, .option])
+    try check(!player.playing, "Library playback did not pause")
+    player.close()
+    try check(window.route?(.play) == false, "Drafts swallowed a shortcut without audio")
+    let draftRows: [DraftRow] = try await cli.decode(["drafts"])
+    let sample = draftRows[2]
+    let words = Search.words("再生　検索")
+    try check(
+      sample.matches(source: source, words: words)
+        && !sample.matches(source: "microphone", words: words)
+        && !sample.matches(source: "", words: words + ["missing"]), "Draft filters must combine")
+    player.preview(sample.sampleID, request: sample.request())
+    _ = window.route?(.space)
+    try await settle(450)
+    try check(
+      player.samplePaused && player.sampleDuration > 4 && player.samplePosition == 0,
+      "A pause during loading must survive the response")
+    try await key("p", [.command, .option])
+    try await settle(250)
+    try await key(" ", [], 49)
+    let paused = player.samplePosition
+    try await settle(200)
+    try check(
+      player.samplePaused && paused > 0 && abs(paused - player.samplePosition) < 0.04,
+      "Space must pause without resetting playback")
+    try await key(" ", [], 49)
+    try await settle(200)
+    try check(
+      !player.samplePaused && player.samplePosition > paused,
+      "Space did not resume from the same position")
+    try await key("f")
+    try await type("再生　検索")
+    try await key("p", [.command, .option])
+    try check(
+      player.samplePaused && player.sampling == sample.sampleID, "Draft playback lost during search"
+    )
+    try await snap("drafts-find")
+    try await type("絞り込み")
+    try check(player.sampling == nil, "A hidden preview should stop")
+    try await key("", [], 53)
+    try check(
+      (window.firstResponder as? NSTextView)?.isEditable != true,
+      "Esc did not dismiss the draft filter")
+    player.recording = recording
     func timeline(_ root: NSView) -> NSScrollView? {
       if let view = root as? NSScrollView, view.bounds.height > 200 { return view }
       for child in root.subviews { if let scroll = timeline(child) { return scroll } }
@@ -330,10 +404,13 @@ struct ViewerPreview {
       drafts.contentView.scroll(to: .init(x: 0, y: 420))
       try await settle()
       let before = drafts.contentView.bounds.minY
+      print("Reading past drafts at", before)
+      try check(before < 650, "Could not leave the latest drafts")
       setenv("VIEWER_TEST_EXTRA_ROWS", "42", 1)
       try await key("r")
       try await settle(600)
       try await snap("past")
+      print("Past drafts after update", drafts.contentView.bounds.minY)
       try check(
         abs(before - drafts.contentView.bounds.minY) < 50, "New drafts displaced older content")
     } else {

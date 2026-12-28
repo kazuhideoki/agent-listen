@@ -81,7 +81,8 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var title = ""
   @Published var position = 0.0
   @Published var playing = false
-  @Published var sampling: String?
+  @Published private(set) var sampling: String?
+  @Published private(set) var samplePaused = false
   @Published var failed = false
   @Published var failedSample: String?
   @Published var speed: Float = 1 {
@@ -204,8 +205,22 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     if let sample { sample.currentTime = min(max(0, seconds), sample.duration) }
   }
 
+  // A paused preview keeps ownership of the player and its exact position.
+  // This also records a pause requested before the asynchronous read completes.
+  func togglePreview() {
+    guard let id = sampling else { return }
+    samplePaused.toggle()
+    guard let sample else { return }
+    if samplePaused {
+      sample.pause()
+    } else if !sample.play() {
+      failedSample = id
+      stopSample()
+    }
+  }
+
   func preview(_ id: String, request: [String]? = nil) {
-    if sampling == id {
+    if sampling == id && request == nil {
       stopSample()
       return
     }
@@ -220,7 +235,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let player = try AVAudioPlayer(data: data)
         player.delegate = self
         sample = player
-        if !player.play() { throw CocoaError(.fileReadUnknown) }
+        if !samplePaused && !player.play() { throw CocoaError(.fileReadUnknown) }
       } catch {
         if !Task.isCancelled {
           failedSample = id
@@ -236,6 +251,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     sample?.stop()
     sample = nil
     sampling = nil
+    samplePaused = false
     if resumeMeeting { resume() }
   }
 

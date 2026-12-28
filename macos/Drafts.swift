@@ -4,8 +4,20 @@ struct DraftRow: Decodable, Identifiable, Equatable {
   let id, draft, source, status, text: String
   let start_ms, end_ms, preview_end: Int
   let available: Bool
-  var sampleID: String { "draft:" + id }
-  var request: [String] { ["draft-audio", "--", draft, String(start_ms), String(preview_end)] }
+  struct Part: Decodable, Equatable {
+    let start_ms, end_ms: Int
+  }
+  let parts: [Part]?
+  var sampleID: String { "draft:\(id):\(start_ms):\(preview_end)" }
+  func request(_ part: Part? = nil) -> [String] {
+    [
+      "draft-audio", "--", draft, String(part?.start_ms ?? start_ms),
+      String(part?.end_ms ?? preview_end),
+    ]
+  }
+  func matches(source filter: String, words: [String]) -> Bool {
+    (filter.isEmpty || filter == source) && Search.matches(text, words: words)
+  }
   func label(_ ja: Bool) -> String {
     switch status {
     case "ready": return ja ? "作成済み" : "Ready"
@@ -31,35 +43,60 @@ struct DraftRow: Decodable, Identifiable, Equatable {
 private struct DraftLine: View {
   let row: DraftRow
   let source: String
+  let words: [String]
   let ja: Bool
   @ObservedObject var player: Playback
   var body: some View {
     let active = player.sampling == row.sampleID
+    let playing = active && !player.samplePaused
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         Button {
-          player.preview(row.sampleID, request: row.request)
+          if active {
+            player.togglePreview()
+          } else {
+            player.preview(row.sampleID, request: row.request())
+          }
         } label: {
-          Label(clockText(row.start_ms), systemImage: active ? "stop.fill" : "play.fill")
+          Label(clockText(row.start_ms), systemImage: playing ? "pause.fill" : "play.fill")
             .font(.system(size: 13, weight: .medium).monospacedDigit())
             .foregroundStyle(row.available ? Theme.active : Theme.muted)
         }.buttonStyle(.plain).disabled(!row.available)
           .help(
-            row.preview_end < row.end_ms
-              ? (ja ? "先頭の2分を再生" : "Play first two minutes") : (ja ? "原音を試聴" : "Play original"))
+            active
+              ? (ja ? "再生・一時停止" : "Play / pause")
+              : row.preview_end < row.end_ms
+                ? (ja ? "先頭の2分を再生" : "Play first two minutes") : (ja ? "原音を試聴" : "Play original"))
+        if active {
+          ToolButton("stop.fill", ja ? "試聴を終了" : "End preview") { player.stopSample() }
+        }
+        if row.available, let parts = row.parts, parts.count > 1 {
+          Menu {
+            ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+              Button("\(i + 1)  ·  " + clockText(part.start_ms) + " – " + clockText(part.end_ms)) {
+                player.preview(row.sampleID, request: row.request(part))
+              }
+            }
+          } label: {
+            Text(ja ? "\(parts.count)区間" : "\(parts.count) segments").font(Theme.small)
+          }.menuStyle(.borderlessButton).fixedSize().help(
+            ja ? "区間ごとに試聴" : "Preview individual segments")
+        }
         Text(source).font(Theme.small).foregroundStyle(Theme.muted).lineLimit(1)
         Spacer()
         Badge(title: row.label(ja), tone: row.tone)
         if !row.available { Badge(title: ja ? "原音期限切れ" : "Audio expired", tone: .warning) }
       }
       if !row.text.isEmpty {
-        Text(row.text).font(.system(size: 15)).lineSpacing(5).textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        Search.highlighted(row.text, words).font(.system(size: 15)).lineSpacing(5).textSelection(
+          .enabled
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       if player.failedSample == row.sampleID && row.available {
         InlineNotice(
           message: ja ? "原音が期限切れか、読み込めません。" : "The audio expired or could not be read.",
-          ja: ja, retry: { player.preview(row.sampleID, request: row.request) })
+          ja: ja, retry: { player.preview(row.sampleID, request: row.request()) })
       }
     }.padding(.vertical, 14).padding(.horizontal, 12)
       .background(active ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -73,17 +110,22 @@ struct LocalDrafts: View {
   let close: () -> Void
   @ViewState private var rows: [DraftRow] = []
   @ViewState private var source = ""
+  @ViewState private var query = ""
+  @ViewState private var searching = false
+  @FocusState private var focus: LibraryFocus?
   @ViewState private var initial = true
   @ViewState private var failed = false
   @ViewState private var revision = 0
-  @ViewState private var nearBottom = true
   @ViewState private var top: String?
   @ViewState private var following = true
-  @ViewState private var refreshing = false
   private var ja: Bool { recorder.ja }
   private func tr(_ en: String, _ jp: String) -> String { recorder.tr(en, jp) }
   private var sources: [String] {
     Set(rows.map(\.source) + recorder.configured + (source.isEmpty ? [] : [source])).sorted()
+  }
+  private func find() {
+    searching = true
+    focus = .find
   }
   private func stopPreview() {
     if player.sampling?.hasPrefix("draft:") == true { player.stopSample() }
@@ -97,17 +139,7 @@ struct LocalDrafts: View {
       do {
         let data: [DraftRow] = try await recorder.cli.decode(["drafts"])
         try Task.checkCancellation()
-        if rows != data {
-          // Capture the old viewport before the new rows can change its distance to the end.
-          following = initial || nearBottom
-          refreshing = true
-          rows = data
-          if let id = player.sampling, id.hasPrefix("draft:"),
-            !data.contains(where: { $0.sampleID == id && $0.available })
-          {
-            stopPreview()
-          }
-        }
+        if rows != data { rows = data }
         failed = false
       } catch {
         if Task.isCancelled { return }
@@ -118,6 +150,8 @@ struct LocalDrafts: View {
     }
   }
   var body: some View {
+    let words = Search.words(query)
+    let visible = rows.filter { $0.matches(source: source, words: words) }
     VStack(spacing: 0) {
       HStack(alignment: .center, spacing: 12) {
         VStack(alignment: .leading, spacing: 6) {
@@ -128,12 +162,30 @@ struct LocalDrafts: View {
           .font(Theme.small).foregroundStyle(Theme.muted)
         }
         Spacer()
+        Button(action: find) {
+          HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+            KeyHint("⌘F")
+          }
+        }.buttonStyle(ControlStyle(kind: .quiet)).accessibilityLabel(tr("Find in drafts", "下書きを検索"))
         Picker(tr("Source", "音源"), selection: $source) {
           Text(tr("All sources", "すべての音源")).tag("")
           ForEach(sources, id: \.self) { key in Text(recorder.sourceName(key)).tag(key) }
         }.labelsHidden().frame(maxWidth: 175)
         ToolButton("arrow.clockwise", tr("Refresh", "再読み込み") + "  ⌘R") { revision += 1 }
       }.readableColumn().padding(.vertical, 20)
+      if searching {
+        HStack(spacing: 12) {
+          SearchBox(
+            label: tr("Filter drafts by keyword", "下書きをキーワードで絞り込み"), query: $query, focus: $focus,
+            target: .find
+          )
+          .onAppear { focus = .find }
+          Text(tr("\(visible.count) results", "\(visible.count)件")).font(Theme.small)
+            .foregroundStyle(Theme.muted)
+          ToolButton("xmark", tr("Close search", "検索を閉じる") + "  Esc") { closeSearch() }
+        }.readableColumn().padding(.bottom, 12)
+      }
       HStack {
         Badge(title: recorder.draftLabel, tone: recorder.draftTone)
         Text(tr("Automatic transcription may be inaccurate.", "自動認識のため誤りを含む場合があります。"))
@@ -153,17 +205,25 @@ struct LocalDrafts: View {
         ).readableColumn()
       }
       Rectangle().fill(Theme.line).frame(height: 1)
-      let visible = source.isEmpty ? rows : rows.filter { $0.source == source }
-      timeline(visible)
+      timeline(visible, words: words)
     }.frame(minWidth: 650, minHeight: 420).themed()
       .task(id: revision) { await load() }
       .onDisappear { stopPreview() }
       .background(
         WindowCommands { key in
           switch key {
-          case .escape: close()
+          case .escape: if searching { closeSearch() } else { close() }
+          case .find: find()
+          case .enter where focus == .find: focus = nil
           case .reload: revision += 1
-          case .play, .space: stopPreview()
+          case .play, .space:
+            if player.sampling?.hasPrefix("draft:") == true {
+              player.togglePreview()
+            } else if key == .play && (player.recording != nil || player.sampling != nil) {
+              player.toggle()
+            } else {
+              return false
+            }
           case .settings: recorder.settings()
           default: return false
           }
@@ -171,7 +231,13 @@ struct LocalDrafts: View {
         })
   }
 
-  private func timeline(_ visible: [DraftRow]) -> some View {
+  private func closeSearch() {
+    query = ""
+    focus = nil
+    searching = false
+  }
+
+  private func timeline(_ visible: [DraftRow], words: [String]) -> some View {
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 0) {
@@ -184,7 +250,9 @@ struct LocalDrafts: View {
                 Text(date(row.start_ms), style: .date).font(Theme.section).padding(.top, 16)
                   .padding(.leading, 12)
               }
-              DraftLine(row: row, source: recorder.sourceName(row.source), ja: ja, player: player)
+              DraftLine(
+                row: row, source: recorder.sourceName(row.source), words: words, ja: ja,
+                player: player)
             }.id(row.id)
           }
           Color.clear.frame(height: 16).id("latest")
@@ -192,20 +260,23 @@ struct LocalDrafts: View {
       }
       .scrollPosition(id: $top, anchor: .top)
       .defaultScrollAnchor(.bottom, for: .initialOffset)
+      // Only pin size changes while reading the end. Otherwise SwiftUI keeps
+      // the upper row's identity stable as older rows expire or new ones arrive.
+      .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
       .onScrollGeometryChange(for: Bool.self) { geometry in
         geometry.contentSize.height - geometry.visibleRect.maxY < 42
       } action: { _, isNear in
-        nearBottom = isNear
-        if !refreshing { following = isNear }
+        following = isNear
       }
-      .onChange(of: rows) {
-        if following { latest(proxy) }
-        DispatchQueue.main.async { refreshing = false }
+      .onChange(of: visible) {
+        if let id = player.sampling, id.hasPrefix("draft:"),
+          !visible.contains(where: { $0.sampleID == id && $0.available })
+        {
+          stopPreview()
+        }
       }
-      .onChange(of: source) {
-        stopPreview()
-        latest(proxy)
-      }
+      .onChange(of: source) { latest(proxy) }
+      .onChange(of: words) { latest(proxy) }
       .overlay(alignment: .bottom) {
         if !following && !visible.isEmpty {
           Button {
@@ -221,6 +292,9 @@ struct LocalDrafts: View {
       .overlay {
         if initial {
           ProgressView()
+        } else if visible.isEmpty && !words.isEmpty && !failed {
+          ContentUnavailableView(
+            tr("No matching drafts", "一致する下書きがありません"), systemImage: "magnifyingglass")
         } else if visible.isEmpty && !failed {
           ContentUnavailableView(
             tr("No drafts in the last 12 hours", "直近12時間の下書きはありません"),
