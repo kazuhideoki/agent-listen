@@ -136,6 +136,15 @@ pub fn preview(l: &Layout, id: &str, span: Span) -> Result<Vec<u8>> {
     audio::wav(&mix(&root, span, m.sources)?.samples)
 }
 
+// Called under the viewer's shared data lock after checking the draft and its source.
+// Never issue a cached clip or pass missing audio off as silence.
+pub fn rolling_preview(l: &Layout, span: Span, source: String) -> Result<Vec<u8>> {
+    Span::new(span.start_ms, span.end_ms, 120_000)?;
+    let track = mix(&l.recordings, span, vec![source])?;
+    ensure!(track.gaps.is_empty(), "Draft audio unavailable");
+    audio::wav(&track.samples)
+}
+
 fn mix(root: &Path, span: Span, selected: Vec<String>) -> Result<Mix> {
     let rows = store::chunks(root, span, &selected)?;
     let sources = if selected.is_empty() {

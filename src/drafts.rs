@@ -205,16 +205,9 @@ pub fn month(l: &Layout, s: &str) -> Result<Value> {
     Ok(json!({"month_dir":p}))
 }
 
-pub fn search(
-    l: &Layout,
-    span: Span,
-    sources: &[String],
-    terms: &[String],
-    find: bool,
-) -> Result<Value> {
-    let conn = db(&l.drafts, DRAFTS, false)?;
-    let mut q=conn.prepare("SELECT source,start_ms,end_ms,status,segments,origin FROM drafts WHERE start_ms<? AND end_ms>? ORDER BY start_ms DESC,origin='native' DESC")?;
-    let mut r = q.query(params![span.end_ms, span.start_ms])?;
+type Coverage = std::collections::BTreeMap<String, Vec<Span>>;
+
+fn native_coverage(conn: &rusqlite::Connection, span: Span) -> Result<Coverage> {
     // Resolve overlaps at the segment level. A pending native draft has no
     // usable text and should not suppress an imported observation.
     let mut native = std::collections::BTreeMap::<String, Vec<Span>>::new();
@@ -229,6 +222,93 @@ pub fn search(
     for ranges in native.values_mut() {
         *ranges = crate::time::merge(std::mem::take(ranges))
     }
+    Ok(native)
+}
+
+fn covered(ranges: &Coverage, source: &str, span: Span) -> bool {
+    ranges.get(source).is_some_and(|spans| {
+        let i = spans.partition_point(|s| s.end_ms <= span.start_ms);
+        spans.get(i).is_some_and(|s| s.contains(span))
+    })
+}
+
+// The viewer needs every segment in a rolling window, including rows which do
+// not yet have text. The CLI search has a different result limit and ordering.
+pub fn recent(l: &Layout, window: Span) -> Result<Value> {
+    let mut audio = Coverage::new();
+    for chunk in store::chunks(&l.recordings, window, &[])? {
+        if chunk.path(&l.recordings).is_ok() {
+            audio.entry(chunk.source).or_default().push(chunk.span);
+        }
+    }
+    for spans in audio.values_mut() {
+        *spans = crate::time::merge(std::mem::take(spans));
+    }
+    let db = db(&l.drafts, DRAFTS, false)?;
+    let native = native_coverage(&db, window)?;
+    let mut q = db.prepare(
+        "SELECT id,source,start_ms,end_ms,status,segments,origin
+        FROM drafts WHERE start_ms<? AND end_ms>? ORDER BY start_ms,id",
+    )?;
+    let mut rows = q.query(params![window.end_ms, window.start_ms])?;
+    let mut items = vec![];
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let source: String = row.get(1)?;
+        let range = Span {
+            start_ms: row.get(2)?,
+            end_ms: row.get(3)?,
+        };
+        let status: String = row.get(4)?;
+        let origin: String = row.get(6)?;
+        let mut segments: Vec<Segment> = serde_json::from_str(&row.get::<_, String>(5)?)?;
+        if segments.is_empty() {
+            segments.push(Segment {
+                start_ms: range.start_ms,
+                end_ms: range.end_ms,
+                text: String::new(),
+            });
+        }
+        for (index, segment) in segments.into_iter().enumerate() {
+            let raw = Span {
+                start_ms: segment.start_ms,
+                end_ms: segment.end_ms,
+            };
+            if raw.start_ms >= raw.end_ms
+                || !range.contains(raw)
+                || (origin == "imported" && covered(&native, &source, raw))
+            {
+                continue;
+            }
+            let Some(part) = window.intersection(raw) else {
+                continue;
+            };
+            let preview = Span {
+                start_ms: part.start_ms,
+                end_ms: part.end_ms.min(part.start_ms + 120_000),
+            };
+            items.push(
+                json!({"id":format!("{id}:{index}"),"draft":id,"source":source,
+                "start_ms":part.start_ms,"end_ms":part.end_ms,"preview_end":preview.end_ms,
+                "available":covered(&audio,&source,preview),"status":status,"text":segment.text}),
+            );
+        }
+    }
+    items.sort_by_key(|s| s["start_ms"].as_i64());
+    Ok(json!(items))
+}
+
+pub fn search(
+    l: &Layout,
+    span: Span,
+    sources: &[String],
+    terms: &[String],
+    find: bool,
+) -> Result<Value> {
+    let conn = db(&l.drafts, DRAFTS, false)?;
+    let mut q=conn.prepare("SELECT source,start_ms,end_ms,status,segments,origin FROM drafts WHERE start_ms<? AND end_ms>? ORDER BY start_ms DESC,origin='native' DESC")?;
+    let mut r = q.query(params![span.end_ms, span.start_ms])?;
+    let native = native_coverage(&conn, span)?;
     let mut out = vec![];
     let mut truncated = false;
     let mut statuses = std::collections::BTreeMap::<String, u32>::new();
@@ -251,12 +331,7 @@ pub fn search(
                 start_ms: s.start_ms,
                 end_ms: s.end_ms,
             };
-            if !span.overlaps(range)
-                || (origin == "imported"
-                    && native
-                        .get(&source)
-                        .is_some_and(|spans| spans.iter().any(|s| s.contains(range))))
-            {
+            if !span.overlaps(range) || (origin == "imported" && covered(&native, &source, range)) {
                 continue;
             }
             if find {

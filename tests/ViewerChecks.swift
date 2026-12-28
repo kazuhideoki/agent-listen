@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 @main
 struct ViewerChecks {
@@ -29,7 +29,102 @@ struct ViewerChecks {
     let afternoon = Calendar.current.date(bySettingHour: 15, minute: 3, second: 21, of: Date())!
     precondition(clockText(Int(afternoon.timeIntervalSince1970) * 1000) == "15:03:21")
 
+    let raw = """
+      # Design
+      snapshot_id: test
+      ## Plan
+      - **Time** 23:59:59 and `API`
+      > quote
+      [untrusted](listen://seek/999) [web](https://example.invalid)
+      ```swift
+      let code = "**plain**"
+      ```
+      """
+    let document = MarkdownDocument(raw, title: "Design", recording: item)
+    precondition(document.raw == raw && document.details == "snapshot_id: test")
+    precondition(!document.body.string.contains("snapshot_id"))
+    precondition(document.body.string.contains("•  Time 23:59:59 and API"))
+    precondition(
+      document.body.string.contains("**plain**") && document.body.string.contains("quote"))
+    precondition(document.anchors.map(\.seconds) == [0.5])
+    var links = [String]()
+    document.body.enumerateAttribute(.link, in: NSRange(location: 0, length: document.body.length))
+    { url, _, _ in
+      if let url = url as? URL { links.append(url.absoluteString) }
+    }
+    precondition(links == ["listen://seek/0.5"])
+    let note = Note(
+      id: "example", title: "開発", path: "/example", snapshot: nil, modified: nil, recorded: nil)
+    let entry = Entry(
+      page: .notes, key: note.id, title: note.title, subtitle: "通話", metadata: "2026-12-23",
+      time: nil, note: note)
+    let queryWithMeta = "通話　ｶﾞｲﾄﾞ   開発 ２０２６"
+    let partial = SearchHit(id: note.id, matched: [1], excerpt: "ガイド")
+    let hits = SearchResults(query: queryWithMeta, hits: [note.id: partial])
+    precondition(hits.filtered([entry]).count == 1)
+    precondition(SearchResults(query: queryWithMeta).filtered([entry]).isEmpty)
+    precondition(hits.filtered([entry], page: .notes, filter: true).isEmpty)
+    let visible = "🧑‍💻 ｶﾞｲﾄﾞとＡＢＣ\n㍿ ガイド"
+    let highlights = Search.ranges(visible, words: Search.words("ガイド abc　株式会社"))
+    precondition(
+      highlights.map { (visible as NSString).substring(with: $0) } == ["ｶﾞｲﾄﾞ", "ＡＢＣ", "㍿", "ガイド"])
+    var tab = TabState()
+    tab.selected = "first"
+    tab.anchor = "anchor"
+    tab.query = "a"
+    tab.selected = "filtered"
+    tab.anchor = "new"
+    tab.query = ""
+    precondition(tab.selected == "first" && tab.anchor == "anchor")
+    let gapItem = Recording(
+      snapshot_id: "2026-12/recording-1", start_ms: 0, end_ms: 2_000_000,
+      sources: ["microphone"], complete: false, archived_range: [],
+      gaps: [["microphone", "1970-01-01T00:01:40.000+00:00", "1970-01-01T00:03:20Z"], ["broken"]])
+    precondition(gapItem.gapFractions() == [0.05..<0.1])
+    precondition(gapItem.gapFractions(source: "other").isEmpty)
+    precondition(
+      gapItem.verification(at: 5, ja: false).contains(
+        "verify 5000 1205000 --snapshot '2026-12/recording-1'"))
+    precondition(Initials.colorIndex("speaker-013") == Initials.colorIndex("speaker-001"))
+    for (key, flags, expected): (String, NSEvent.ModifierFlags, Shortcut) in [
+      ("f", .command, .find), ("F", [.command, .shift], .search),
+      ("G", [.command, .shift], .previous),
+      ("p", .command, .quick), ("p", [.option, .command], .play), ("n", .control, .down),
+      ("0", .command, .number(9)), ("1", .command, .number(0)), ("d", .command, .drafts),
+    ] {
+      precondition(
+        Shortcut.decode(key: key, code: 0, modifiers: flags, editing: true, composing: false)
+          == expected)
+      precondition(
+        Shortcut.decode(key: key, code: 0, modifiers: flags, editing: true, composing: true) == nil)
+    }
+    precondition(
+      Shortcut.decode(key: " ", code: 49, modifiers: [], editing: true, composing: false) == nil)
+    precondition(
+      Shortcut.decode(key: " ", code: 49, modifiers: [], editing: false, composing: false) == .space
+    )
+    precondition(
+      Shortcut.decode(key: "", code: 53, modifiers: [], editing: true, composing: true) == nil)
+    let find = ReaderFind()
+    find.count = 3
+    find.move(-1)
+    precondition(find.index == 2)
+    find.move(1)
+    precondition(find.index == 0)
     let cli = LibraryCLI(url: URL(fileURLWithPath: CommandLine.arguments[0]))
+    let recorder = Recorder(cli: cli)
+    recorder.status = [
+      "state": "degraded", "sources": ["application:example": "waiting_for_app_audio"],
+      "storage": ["bytes": 100_000_000], "config": ["max_gb": 3, "language": "en"],
+    ]
+    precondition(recorder.tone == .neutral && recorder.title().1 == "Waiting")
+    precondition(recorder.capacity.contains("3 GB"))
+    recorder.status["sources"] = [
+      "microphone": "recording", "application:call": "waiting_for_app_audio",
+    ]
+    precondition(recorder.tone == .active && recorder.title().1 == "Recording")
+    recorder.status["sources"] = ["microphone": "Audio stream stalled"]
+    precondition(recorder.tone == .warning)
     let query = String(repeating: "検索 ", count: 20000)
     let echo: String = try await cli.decode(["echo"], query: query)
     precondition(echo == query)

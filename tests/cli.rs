@@ -249,13 +249,13 @@ fn viewer_search_and_sample_use_separate_json_and_wav_outputs() {
         .stdin
         .take()
         .unwrap()
-        .write_all(r#""missing Ｋｅｙｗｏｒｄ""#.as_bytes())
+        .write_all(r#""日本語　Ｋｅｙｗｏｒｄ""#.as_bytes())
         .unwrap();
     let result = search.wait_with_output().unwrap();
     assert!(result.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&result.stdout).unwrap(),
-        json!(["2026-12/free.md"])
+        json!([{"id":"2026-12/free.md","matched":[0,1],"excerpt":"TEST keyword"}])
     );
     fs::write(speakers.join("names.json"), r#"{"-id":"Test"}"#).unwrap();
     let mut wav = hound::WavWriter::create(
@@ -390,4 +390,62 @@ fn enrollment_requires_native_approval_and_uses_reviewed_bytes() {
     }
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
+}
+
+#[test]
+fn viewer_drafts_only_play_available_audio_inside_the_selected_row() {
+    use rusqlite::{Connection, params};
+    let dir = TempDir::new_in("/private/tmp").unwrap();
+    let root = dir.path();
+    ok(root, &["viewer", "list"]);
+    let db = Connection::open(root.join("drafts/drafts.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../src/drafts.sql")).unwrap();
+    let audio = Connection::open(root.join("recordings/index.sqlite3")).unwrap();
+    audio
+        .execute_batch(include_str!("../src/recordings.sql"))
+        .unwrap();
+    let start = chrono::Utc::now().timestamp_millis() - 20_000;
+    let end = start + 5000;
+    for (id, ms, status) in [
+        ("-example", start, "pending"),
+        ("old", start - 13 * 3_600_000, "failed"),
+    ] {
+        db.execute(
+            "INSERT INTO drafts(id,source,start_ms,end_ms,status) VALUES(?, 'microphone', ?, ?, ?)",
+            params![id, ms, ms + 5000, status],
+        )
+        .unwrap();
+    }
+    audio.execute("INSERT INTO chunks(id,source,start_ms,end_ms,bytes) VALUES('silent','microphone',?,?,0)",
+        params![start,end]).unwrap();
+    let rows = ok(root, &["viewer", "drafts"]);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["draft"], "-example");
+    assert_eq!(rows[0]["available"], true);
+    let play = |a: i64, b: i64| {
+        cli(
+            root,
+            &[
+                "viewer",
+                "draft-audio",
+                "--",
+                "-example",
+                &a.to_string(),
+                &b.to_string(),
+            ],
+        )
+        .output()
+        .unwrap()
+    };
+    let preview = play(start + 500, end);
+    assert!(preview.status.success());
+    let wav = hound::WavReader::new(std::io::Cursor::new(preview.stdout)).unwrap();
+    assert_eq!(wav.duration(), 4500 * 16);
+    assert!(!play(start - 1, end).status.success());
+    assert!(!play(start, end + 1).status.success());
+    assert!(!play(start, start + 120_001).status.success());
+    audio.execute("DELETE FROM chunks", []).unwrap();
+    assert_eq!(ok(root, &["viewer", "drafts"])[0]["available"], false);
+    assert!(!play(start, end).status.success());
+    assert_eq!(fs::read_dir(root.join("cache/clips")).unwrap().count(), 0);
 }

@@ -2,6 +2,33 @@
 
 Use `agent-listen --help` or add `--help` to any subcommand. Successful commands print JSON, except `clip-slice`, which writes audio bytes or Base64. Pass times as Unix milliseconds or ISO 8601 timestamps with an offset. The end time is exclusive.
 
+## Library shortcuts
+
+The sidebar filter, Quick open and Search library match **all** whitespace-separated terms in any order. A note can match across its title, text, file name, date and audio sources. Search normalizes width, compatibility characters and case. The CLI `find` and `notes` commands still treat terms as alternatives.
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘P | Open a note, recording, speaker or Local drafts |
+| ⌘K | Search actions for the current item, including Copy Markdown and Reveal in Finder |
+| ⌘/ | Search shortcut names and keys |
+| ⌘F | Find in the open note, or focus the sidebar filter on other tabs |
+| ⌘G / ⌘⇧G | Next / previous match. Return and Shift-Return also work in the find field |
+| ⌘⇧F | Search the library with highlighted excerpts |
+| ⌘1–9 / ⌘0 | Select the first ten results. Hold ⌘ to see numbers. In Settings, ⌘1–5 changes pages |
+| ⌘B / ⌘⇧B | Hide or show the sidebar / switch focus between panes |
+| ↑ ↓ or ⌃P ⌃N | Move through the list or picker |
+| Esc | Close the frontmost picker or search, then clear the filter |
+| ⌘⌥P / Space | Play or pause. Space stays available for text input |
+| ⌘⌥← / ⌘⌥→ | Skip back / forward five seconds |
+| ⌘D | Open Local drafts |
+| ⌘R / ⌘, / ⌘W | Refresh / open Settings / close window |
+
+The player remains attached to the audio you started while you browse other items. Select its title to return to the recording. The information button on a note shows its IDs and folded technical fields. Copy Markdown preserves the original file contents. Copy plain text uses the rendered body.
+
+Local drafts refresh every five seconds. A ready row can still have expired audio. Pending, failed, silent and empty rows describe transcription, independently of audio availability. A preview plays up to two minutes of the selected segment. Retry requests go through the recorder. No draft editing is available.
+
+In Settings → Recording, choose the microphone and applications, then save. Adding a source or enabling transcription still requires confirmation. Settings → Diagnostics shows the latest local checks and links recording failures to their sources.
+
 ## Find a discussion
 
 | Command | What to check |

@@ -3,7 +3,7 @@ use crate::{
     audio, clip,
     config::{Layout, lock, no_links},
     drafts, store,
-    time::{Span, stamp},
+    time::{Span, now, stamp},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -13,14 +13,33 @@ use std::{
     path::Path,
     time::UNIX_EPOCH,
 };
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
     List,
-    Note { file: String },
-    Search,
-    Play { id: String, start: i64, end: i64 },
-    Speaker { id: String },
+    Note {
+        file: String,
+    },
+    Search {
+        /// Also return per-term hits to combine with localized metadata in the GUI.
+        #[arg(long)]
+        include_partial: bool,
+    },
+    Drafts,
+    DraftAudio {
+        id: String,
+        start: i64,
+        end: i64,
+    },
+    Play {
+        id: String,
+        start: i64,
+        end: i64,
+    },
+    Speaker {
+        id: String,
+    },
 }
 
 fn modified(path: &Path) -> Option<u64> {
@@ -174,11 +193,82 @@ fn list(l: &Layout) -> Result<Value> {
             )
         });
         notes.push(
-            json!({"id":file,"title":title.chars().take(150).collect::<String>(),
+            json!({"id":file,"path":path,"title":title.chars().take(150).collect::<String>(),
             "snapshot":snapshot_id(&body),"recorded":recorded,"modified":modified(&path)}),
         );
     }
     Ok(json!({"notes":notes,"snapshots":snapshots,"speakers":speakers,"skipped":skipped}))
+}
+
+fn recent_window() -> Span {
+    let end_ms = now();
+    Span {
+        start_ms: end_ms - 12 * 3_600_000,
+        end_ms,
+    }
+}
+
+fn fold(value: &str) -> String {
+    value.nfkc().flat_map(char::to_lowercase).collect()
+}
+
+// Center on body text where possible, even when the first term matched the heading.
+// Track lower-case expansion (e.g. İ) so byte offsets never slice a UTF-8 character.
+fn excerpt(body: &str, terms: &[String]) -> String {
+    let mut fallback = None;
+    for line in body.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let display: String = line.nfkc().collect();
+        let lower: String = display.chars().flat_map(char::to_lowercase).collect();
+        let Some(at) = terms.iter().filter_map(|word| lower.find(word)).min() else {
+            continue;
+        };
+        let mut bytes = 0;
+        let count = display
+            .chars()
+            .take_while(|c| {
+                bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                bytes <= at
+            })
+            .count();
+        let start = count.saturating_sub(48);
+        let mut chars = display.chars().skip(start);
+        let mut text = String::new();
+        if start > 0 {
+            text.push('…');
+        }
+        text.extend(chars.by_ref().take(180));
+        if chars.next().is_some() {
+            text.push('…');
+        }
+        if !line.starts_with("# ") {
+            return text;
+        }
+        fallback.get_or_insert(text);
+    }
+    fallback.unwrap_or_default()
+}
+
+fn search(l: &Layout, query: &str, include_partial: bool) -> Result<Value> {
+    let words: Vec<_> = query.split_whitespace().map(fold).collect();
+    let mut hits = vec![];
+    for path in drafts::note_paths(&l.notes)? {
+        let Ok(body) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let id = path.strip_prefix(&l.notes)?;
+        let contents = fold(&body);
+        let name = fold(&id.to_string_lossy());
+        let matched: Vec<_> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| contents.contains(word.as_str()) || name.contains(word.as_str()))
+            .map(|(index, _)| index)
+            .collect();
+        if matched.len() == words.len() || (include_partial && !matched.is_empty()) {
+            hits.push(json!({"id":id,"matched":matched,"excerpt":excerpt(&body,&words)}));
+        }
+    }
+    Ok(json!(hits))
 }
 
 pub fn run(l: &Layout, action: Action) -> Result<Value> {
@@ -203,17 +293,26 @@ pub fn run(l: &Layout, action: Action) -> Result<Value> {
             );
             return Ok(json!(fs::read_to_string(path)?));
         }
-        Action::Search => {
+        Action::Search { include_partial } => {
             let term: String = serde_json::from_reader(io::stdin().lock().take(1024 * 1024))?;
-            let terms: Vec<_> = term.split_whitespace().map(str::to_owned).collect();
             let _guard = guard()?;
-            let mut hits = vec![];
-            for path in drafts::note_paths(&l.notes)? {
-                if fs::read_to_string(&path).is_ok_and(|s| drafts::matches(&s, &terms)) {
-                    hits.push(path.strip_prefix(&l.notes)?.to_owned())
-                }
-            }
-            return Ok(json!(hits));
+            return search(l, &term, include_partial);
+        }
+        Action::Drafts => {
+            let _guard = guard()?;
+            return drafts::recent(l, recent_window());
+        }
+        Action::DraftAudio { id, start, end } => {
+            let _guard = guard()?;
+            let span = Span::new(start, end, 120_000)?;
+            let window = recent_window();
+            let span = window.intersection(span).context("Draft expired")?;
+            let source: String = store::db(&l.drafts, store::DRAFTS, false)?.query_row(
+                "SELECT source FROM drafts WHERE id=? AND start_ms<=? AND end_ms>=?",
+                rusqlite::params![id, start, end],
+                |row| row.get(0),
+            )?;
+            clip::rolling_preview(l, span, source)?
         }
         Action::Speaker { id } => {
             let _guard = guard()?;
@@ -241,4 +340,68 @@ fn note_snapshot_requires_an_unambiguous_reference() {
         None
     );
     assert_eq!(snapshot_id(&format!("See {id} for comparison")), None);
+}
+
+#[test]
+fn all_words_in_heading_body_and_filename() -> Result<()> {
+    let (_tmp, l) = crate::tests::fixture()?;
+    let month = l.notes.join("2026-12");
+    fs::create_dir_all(&month)?;
+    fs::write(
+        month.join("sample.md"),
+        format!("# ＡＢＣ\n{}ｶﾞｲﾄﾞ更新", "🦀".repeat(180)),
+    )?;
+    let query = "ガイド　abc  Sample";
+    let hits = search(&l, query, false)?;
+    let text = hits[0]["excerpt"].as_str().unwrap();
+    assert!(text.ends_with("ガイド更新") && text.starts_with('…'));
+    assert_eq!(hits[0]["matched"], json!([0, 1, 2]));
+    assert_eq!(search(&l, "abc missing", false)?, json!([]));
+    assert_eq!(search(&l, "missing abc", true)?[0]["matched"], json!([1]));
+    Ok(())
+}
+
+#[test]
+fn recent_drafts_preserve_text_after_audio_expires() -> Result<()> {
+    let (_tmp, l) = crate::tests::fixture()?;
+    let start = now() - 3000;
+    let span = Span::new(start, start + 1000, 120_000)?;
+    store::record(&l, "microphone", start, &[1; 16000], true)?;
+    let db = store::db(&l.drafts, store::DRAFTS, true)?;
+    let rows = run(&l, Action::Drafts)?;
+    assert_eq!(rows[0]["status"], "pending");
+    assert_eq!(rows[0]["available"], true);
+    let segment = json!([{"start_ms":start+50,"end_ms":start+850,"text":"check"}]);
+    db.execute(
+        "UPDATE drafts SET status='ready',segments=?",
+        [segment.to_string()],
+    )?;
+    let wav = clip::rolling_preview(&l, span, "microphone".into())?;
+    assert_eq!(
+        hound::WavReader::new(io::Cursor::new(wav))?.duration(),
+        16000
+    );
+    assert!(clip::rolling_preview(&l, span, "application:other".into()).is_err());
+    assert!(
+        run(
+            &l,
+            Action::DraftAudio {
+                id: "unknown".into(),
+                start,
+                end: start + 1000
+            }
+        )
+        .is_err()
+    );
+    store::db(&l.recordings, store::INDEX, true)?.execute("DELETE FROM chunks", [])?;
+    let rows = run(&l, Action::Drafts)?;
+    assert_eq!(rows[0]["available"], false);
+    assert_eq!(rows[0]["text"], "check");
+    assert_eq!(rows[0]["start_ms"], start + 50);
+    assert!(clip::rolling_preview(&l, span, "microphone".into()).is_err());
+    assert_eq!(
+        drafts::recent(&l, Span::new(start + 900, start + 5000, 120_000)?)?,
+        json!([])
+    );
+    Ok(())
 }
