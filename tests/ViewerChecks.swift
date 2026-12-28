@@ -4,7 +4,15 @@ import AppKit
 struct ViewerChecks {
   static func main() async throws {
     // Stand in for the bundled CLI. The test never opens the real library.
-    if CommandLine.arguments.dropFirst().first == "viewer" {
+    switch CommandLine.arguments.dropFirst().first {
+    case "resume":
+      try await Task.sleep(for: .seconds(1))
+      FileHandle.standardOutput.write(Data("{}".utf8))
+      return
+    case "pause":
+      FileHandle.standardOutput.write(Data("{}".utf8))
+      return
+    case "viewer":
       if CommandLine.arguments.last == "slow" {
         try await Task.sleep(for: .seconds(10))
       } else {
@@ -12,6 +20,7 @@ struct ViewerChecks {
         FileHandle.standardOutput.write(input)
       }
       return
+    default: break
     }
 
     let item = Recording(
@@ -117,6 +126,21 @@ struct ViewerChecks {
     precondition(find.index == 0)
     let cli = LibraryCLI(url: URL(fileURLWithPath: CommandLine.arguments[0]))
     let recorder = Recorder(cli: cli)
+    recorder.status = ["state": "paused"]
+    precondition(recorder.transport == "resume")
+    recorder.perform(["resume"])
+    precondition(recorder.changing && recorder.transport == "pause")
+    precondition(recorder.canPerform("pause") && !recorder.canPerform("forget"))
+    var received = 0
+    recorder.perform(["pause"]) { received += 1 }
+    recorder.perform(["pause", "--for", "5m"]) { received += 1 }
+    for _ in 0..<100 where recorder.changing {
+      try await Task.sleep(for: .milliseconds(20))
+      if received == 2 { break }
+    }
+    precondition(received == 2 && recorder.changing)
+    for _ in 0..<100 where recorder.changing { try await Task.sleep(for: .milliseconds(20)) }
+    precondition(!recorder.changing && recorder.transport == "resume")
     recorder.status = [
       "state": "degraded", "sources": ["application:example": "waiting_for_app_audio"],
       "storage": ["bytes": 100_000_000], "config": ["max_gb": 3, "language": "en"],

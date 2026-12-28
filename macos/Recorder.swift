@@ -18,9 +18,19 @@ final class Recorder: ObservableObject {
   let cli: LibraryCLI
   @Published var status = Object()
   @Published var apps: [String: String] = [:]
-  @Published var failure: String?
-  @Published var changing = false
-  private var lastCommand: [String]?
+  private enum Operation { case pause, other }
+  private struct Problem {
+    let message: String
+    let retry: [String]?
+  }
+  @Published private var problems: [Operation: Problem] = [:]
+  @Published private var pendingCommand: String?
+  var changing: Bool { pendingCommand != nil }
+  var transport: String { paused && pendingCommand != "resume" ? "resume" : "pause" }
+  var transportTitle: String {
+    if transport == "resume" { return tr("Resume recording", "録音を再開") }
+    return paused ? tr("Stay paused", "一時停止を維持") : tr("Pause recording", "録音を一時停止")
+  }
   private var installedNames: [String: String] = [:]
   var showDrafts: () -> Void = {}
   var settings: () -> Void = {}
@@ -139,31 +149,37 @@ final class Recorder: ObservableObject {
     apps = found
   }
 
+  // The service accepts a privacy pause even while it is waiting for an
+  // approval. A pause must not acquire or release the other command's slot.
+  func canPerform(_ command: String) -> Bool { command == "pause" || !changing }
+
   func perform(_ args: [String], success: (() -> Void)? = nil) {
-    guard !changing else { return }
-    changing = true
-    failure = nil
-    lastCommand = nil
+    guard let command = args.first, canPerform(command) else { return }
+    let operation: Operation = command == "pause" ? .pause : .other
+    if operation == .other { pendingCommand = command }
+    problems[operation] = nil
     Task {
-      defer { changing = false }
+      defer { if operation == .other { pendingCommand = nil } }
       do {
         _ = try await cli.command(args)
         success?()
       } catch is CancellationError {
         // A refused or expired request must not be resubmitted automatically.
       } catch {
-        lastCommand = args
-        failure = error.localizedDescription
+        problems[operation] = Problem(message: error.localizedDescription, retry: args)
       }
     }
   }
-  var canRetry: Bool { lastCommand != nil }
+  // Give pause failures priority without losing a concurrent error or retry.
+  private var visibleProblem: Operation { problems[.pause] == nil ? .other : .pause }
+  var failure: String? { problems[visibleProblem]?.message }
+  var canRetry: Bool { problems[visibleProblem]?.retry?.first.map(canPerform) ?? false }
   func retry() {
-    if let args = lastCommand { perform(args) }
+    if let args = problems[visibleProblem]?.retry { perform(args) }
   }
+  func dismissFailure() { problems[visibleProblem] = nil }
   func report(_ error: String) {
-    lastCommand = nil
-    failure = error
+    problems[.other] = Problem(message: error, retry: nil)
   }
 }
 
@@ -173,7 +189,7 @@ struct RecorderNotice: View {
     if let reason = recorder.failure {
       InlineNotice(
         message: reason, ja: recorder.ja, retry: recorder.canRetry ? { recorder.retry() } : nil,
-        dismiss: { recorder.failure = nil })
+        dismiss: recorder.dismissFailure)
     }
   }
 }
@@ -274,10 +290,10 @@ struct RecorderPanel: View {
       }
       RecorderNotice(recorder: recorder)
       HStack {
-        Button(recorder.paused ? tr("Resume", "録音を再開") : tr("Pause", "一時停止")) {
-          recorder.perform([recorder.paused ? "resume" : "pause"])
+        Button(recorder.transportTitle) {
+          recorder.perform([recorder.transport])
         }.buttonStyle(ControlStyle(kind: .primary)).disabled(
-          recorder.changing || recorder.config.isEmpty)
+          !recorder.canPerform(recorder.transport))
         Button(tr("Local drafts", "下書きを確認")) {
           dismiss()
           recorder.showDrafts()

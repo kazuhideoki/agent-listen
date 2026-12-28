@@ -22,7 +22,9 @@ func requestAudio(_ sources: [String]) {
 
 @main
 @MainActor
-final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate,
+  NSMenuItemValidation
+{
   static func main() {
     umask(0o077)
     let app = NSApplication.shared
@@ -100,16 +102,21 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         let info =
           decode(data)?["error"] as? String
           ?? self.tr("Recorder stopped. Reopen Agent Listen.", "録音が停止しました。Agent Listen を開き直してください。")
-        self.status = ["state": "error"]
-        self.refresh()
-        self.recorder.report(info)
+        self.serviceStopped(info)
       }
     }
     do { try service.run() } catch {
-      status = ["state": "error"]
-      recorder.report(error.localizedDescription)
-      refresh()
+      serviceStopped(error.localizedDescription)
     }
+  }
+
+  private func serviceStopped(_ message: String) {
+    status = ["state": "error"]
+    recorder.report(message)
+    refresh()
+    // Complete a manual launch even if the service never published a status.
+    // Login launches and later service exits must not activate the library.
+    if openOnReady { showLibrary() }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -291,9 +298,8 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
       menu.items.first?.title = "Agent Listen  ·  " + name
       liveUsage?.title = tr("Storage", "使用容量") + "   " + recorder.capacity
       liveDrafts?.title = tr("Local drafts", "下書き") + "  ·  " + recorder.draftLabel
-      livePause?.title =
-        recorder.paused ? tr("Resume recording", "録音を再開") : tr("Pause recording", "録音を一時停止")
-      livePause?.representedObject = [recorder.paused ? "resume" : "pause"]
+      livePause?.title = recorder.transportTitle
+      livePause?.representedObject = [recorder.transport]
     }
   }
   func menuWillOpen(_ menu: NSMenu) {
@@ -353,10 +359,8 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
       add(menu, tr("Retry failed drafts", "下書きを再試行") + " (\(recorder.failed))", ["retry"])
     }
     menu.addItem(.separator())
-    if status["state"] as? String == "paused" {
-      livePause = add(menu, tr("Resume recording", "録音を再開"), ["resume"])
-    } else {
-      livePause = add(menu, tr("Pause recording", "録音を一時停止"), ["pause"])
+    livePause = add(menu, recorder.transportTitle, [recorder.transport])
+    if !recorder.paused {
       let p = sub(tr("Pause for", "時間を指定して停止"))
       for n in [5, 15, 30, 60] {
         add(p, "\(n) " + tr("minutes", "分"), ["pause", "--for", "\(n)m"])
@@ -395,6 +399,13 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     menu.addItem(.separator())
     add(menu, tr("Quit Agent Listen", "Agent Listen を終了"), ["@quit"]).keyEquivalent = "q"
   }
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard let command = (item.representedObject as? [String])?.first,
+      !command.hasPrefix("@")
+    else { return true }
+    return recorder.canPerform(command)
+  }
+
   @objc private func action(_ sender: NSMenuItem) {
     guard let args = sender.representedObject as? [String] else { return }
     switch args.first {
