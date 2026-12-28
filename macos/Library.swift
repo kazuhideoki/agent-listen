@@ -202,6 +202,10 @@ struct SearchHit: Decodable {
   let id: String
   let matched: [Int]
   let excerpt: String
+  let count: Int
+  let additional: [String]
+
+  var excerpts: [String] { excerpt.isEmpty ? [] : [excerpt] + additional }
 }
 
 struct SearchResults {

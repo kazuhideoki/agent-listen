@@ -10,10 +10,11 @@ The sidebar filter, Quick open and Search library match **all** whitespace-separ
 | --- | --- |
 | ⌘P | Open a note, recording, speaker or Local drafts |
 | ⌘K | Search actions for the current item, including Copy Markdown and Reveal in Finder |
-| ⌘/ | Search shortcut names and keys |
+| ⌘C | Copy selected text. In an open note with no selection, copy the displayed body. Text fields retain normal editing behavior |
+| ⌘/ | Search shortcuts by category, name or key |
 | ⌘F | Find in the open note, filter Local drafts, or focus the sidebar filter on other tabs |
 | ⌘G / ⌘⇧G | Next / previous match. Return and Shift-Return also work in the find field |
-| ⌘⇧F | Search the library with highlighted excerpts |
+| ⌘⇧F | Search the library with up to three highlighted excerpts per note. Counts refer to matches in the Markdown file, including its title |
 | ⌘1–9 / ⌘0 | Select the first ten results. Hold ⌘ to see numbers. In Settings, ⌘1–5 changes pages |
 | ⌘B / ⌘⇧B | Hide or show the sidebar / switch focus between panes |
 | ↑ ↓ or ⌃P ⌃N | Move through the list or picker |

@@ -264,6 +264,7 @@ struct ReaderText: NSViewRepresentable {
     c.play = play
     c.memory = memory
     c.id = id
+    text.identifier = NSUserInterfaceItemIdentifier(id)
     let changed = c.content !== document.body
     if changed {
       let y = c.content == nil ? memory.offsets[id] ?? 0 : scroll.contentView.bounds.minY

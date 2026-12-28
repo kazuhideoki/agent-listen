@@ -90,7 +90,10 @@ struct ViewerPreview {
       }
       if !matching.isEmpty {
         value = [
-          ["id": "2026-12/0.md", "excerpt": "次回は検索と再生の流れを確認する。", "matched": matching] as Object
+          [
+            "id": "2026-12/0.md", "excerpt": "次回は検索と再生の流れを確認する。", "matched": matching,
+            "additional": ["14:38:00 次のレビューで検索結果の見やすさを確認"], "count": 3,
+          ] as Object
         ]
       }
     case "draft-audio", "play":
@@ -186,8 +189,10 @@ struct ViewerPreview {
       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: .aqua)
     window.isReleasedWhenClosed = false
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
     window.contentView = NSHostingView(
-      rootView: Viewer(player: player, recorder: recorder, ja: true))
+      rootView: Viewer(player: player, recorder: recorder, ja: true, clipboard: board))
     window.makeKeyAndOrderFront(nil)
 
     func settle(_ ms: Int = 250) async throws { try await Task.sleep(for: .milliseconds(ms)) }
@@ -272,6 +277,9 @@ struct ViewerPreview {
     try await key("", [], 53)
     try await key("/")
     try await snap("keys")
+    try check(window.route?(.copyBody) == false, "Shortcut picker exposed the underlying note")
+    try await type("再生")
+    try await snap("keys-filter")
     try await key("", [], 53)
     try await key("p")
     try await snap("quick")
@@ -329,6 +337,14 @@ struct ViewerPreview {
     _ = window.route?(.hints(true))
     try await snap("numbers")
     _ = window.route?(.hints(false))
+    let body = try reader()
+    window.makeFirstResponder(body)
+    body.setSelectedRange(NSRange(location: 0, length: 0))
+    try await key("c")
+    try check(
+      board.string(forType: .string) == body.string.trimmingCharacters(in: .newlines),
+      "Copy without selection should use the visible, formatted body")
+    board.clearContents()
     window.contentView = NSHostingView(rootView: RecorderPanel(recorder: recorder, dismiss: {}))
     window.setContentSize(window.contentView!.fittingSize)
     try await snap("status")

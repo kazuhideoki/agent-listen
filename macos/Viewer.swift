@@ -4,6 +4,7 @@ struct Viewer: View {
   let player: Playback
   let recorder: Recorder
   let ja: Bool
+  var clipboard: NSPasteboard = .general
   @ViewState private var entries: [Entry] = []
   @ViewState private var page = Page.notes
   @ViewState private var tabs: [Page: TabState] = [:]
@@ -339,8 +340,13 @@ struct Viewer: View {
     switch mode {
     case .actions: return row.map { actions($0).filter { $0.matches(words) } } ?? []
     case .shortcuts:
-      return Shortcut.labels.map { key, en, jp in
-        Choice(id: key, title: tr(en, jp), icon: "keyboard", key: key, keywords: en + " " + jp)
+      return Shortcut.groups.flatMap { groupEN, groupJP, items in
+        items.map { key, en, jp in
+          Choice(
+            id: key, title: tr(en, jp), icon: "keyboard", key: key,
+            keywords: [groupEN, groupJP, en, jp].joined(separator: " "),
+            section: tr(groupEN, groupJP))
+        }
       }.filter { $0.matches(words) }
     case .quick, .library:
       var options = [Choice]()
@@ -355,14 +361,16 @@ struct Viewer: View {
         if drafts.matches(words) { options.append(drafts) }
       }
       for item in results.filtered(entries) {
-        let excerpt = item.note.flatMap { results.hits[$0.id]?.excerpt } ?? ""
+        let hit = item.note.flatMap { results.hits[$0.id] }
         let stamp =
           item.time.map { date($0).formatted(date: .abbreviated, time: .shortened) + "  ·  " } ?? ""
-        let detail = stamp + item.subtitle + (excerpt.isEmpty ? "" : "\n" + excerpt)
+        let excerpts = hit?.excerpts ?? []
         options.append(
           Choice(
-            id: item.id, title: item.title, icon: item.page.icon, detail: detail,
-            key: item.page.label(ja), run: { open(item.page, id: item.key) }))
+            id: item.id, title: item.title, icon: item.page.icon, detail: stamp + item.subtitle,
+            key: item.page.label(ja),
+            excerpts: mode == .library ? excerpts : Array(excerpts.prefix(1)),
+            count: mode == .library ? hit?.count : nil, run: { open(item.page, id: item.key) }))
       }
       return options
     }
@@ -434,9 +442,8 @@ struct Viewer: View {
     }
   }
   private func copy(_ string: String) {
-    let board = NSPasteboard.general
-    board.clearContents()
-    if board.setString(string, forType: .string) {
+    clipboard.clearContents()
+    if clipboard.setString(string, forType: .string) {
       snack = Snack(message: tr("Copied to clipboard", "コピーしました"))
       copyError = nil
       retryCopy = nil
@@ -504,6 +511,11 @@ struct Viewer: View {
     case .help: present(.shortcuts)
     case .search: present(.library)
     case .actions: if row != nil { present(.actions) }
+    case .copyBody:
+      guard let row, row.note != nil, let view = memory.textView, view.window != nil,
+        view.identifier?.rawValue == row.id
+      else { return false }
+      copy(view.string.trimmingCharacters(in: .newlines))
     case .settings: recorder.settings()
     case .drafts: recorder.showDrafts()
     case .reload: refresh()

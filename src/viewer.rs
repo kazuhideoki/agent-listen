@@ -212,40 +212,75 @@ fn fold(value: &str) -> String {
     value.nfkc().flat_map(char::to_lowercase).collect()
 }
 
-// Center on body text where possible, even when the first term matched the heading.
-// Track lower-case expansion (e.g. İ) so byte offsets never slice a UTF-8 character.
-fn excerpt(body: &str, terms: &[String]) -> String {
-    let mut fallback = None;
+// Map a byte offset in the lowercased line back to display characters. A
+// compatibility character or lowercase expansion (e.g. İ) can change its size.
+fn excerpt(display: &str, at: usize) -> String {
+    let mut bytes = 0;
+    let count = display
+        .chars()
+        .take_while(|c| {
+            bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            bytes <= at
+        })
+        .count();
+    let start = count.saturating_sub(18);
+    let mut chars = display.chars().skip(start);
+    let mut text = String::new();
+    if start > 0 {
+        text.push('…');
+    }
+    text.extend(chars.by_ref().take(84));
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+// Count disjoint matches in the Markdown, including its title. Prefer body
+// lines for the three previews and never count a repeated query term twice.
+fn search_context(body: &str, terms: &[String]) -> (usize, Vec<String>) {
+    let unique: std::collections::BTreeSet<_> = terms.iter().filter(|t| !t.is_empty()).collect();
+    let mut excerpts = vec![];
+    let mut heading = None;
+    let mut count = 0;
+    let mut ranges = vec![];
     for line in body.lines().map(str::trim).filter(|s| !s.is_empty()) {
         let display: String = line.nfkc().collect();
         let lower: String = display.chars().flat_map(char::to_lowercase).collect();
-        let Some(at) = terms.iter().filter_map(|word| lower.find(word)).min() else {
-            continue;
-        };
-        let mut bytes = 0;
-        let count = display
-            .chars()
-            .take_while(|c| {
-                bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-                bytes <= at
-            })
-            .count();
-        let start = count.saturating_sub(48);
-        let mut chars = display.chars().skip(start);
-        let mut text = String::new();
-        if start > 0 {
-            text.push('…');
+        ranges.clear();
+        for term in &unique {
+            ranges.extend(
+                lower
+                    .match_indices(term.as_str())
+                    .map(|(i, m)| (i, i + m.len())),
+            );
         }
-        text.extend(chars.by_ref().take(180));
-        if chars.next().is_some() {
-            text.push('…');
+        ranges.sort_unstable();
+        let mut last_end = 0;
+        let mut next_preview = 0;
+        for &(start, end) in &ranges {
+            if start >= last_end {
+                count += 1;
+                if excerpts.len() < 3 && start >= next_preview {
+                    if line.starts_with("# ") {
+                        heading.get_or_insert_with(|| excerpt(&display, start));
+                    } else {
+                        excerpts.push(excerpt(&display, start));
+                    }
+                    // Distant hits in a long unwrapped paragraph need their own context.
+                    next_preview = lower[start..]
+                        .char_indices()
+                        .nth(66)
+                        .map_or(usize::MAX, |(n, _)| start + n);
+                }
+            }
+            last_end = last_end.max(end);
         }
-        if !line.starts_with("# ") {
-            return text;
-        }
-        fallback.get_or_insert(text);
     }
-    fallback.unwrap_or_default()
+    if excerpts.is_empty() {
+        excerpts.extend(heading);
+    }
+    (count, excerpts)
 }
 
 fn search(l: &Layout, query: &str, include_partial: bool) -> Result<Value> {
@@ -265,7 +300,13 @@ fn search(l: &Layout, query: &str, include_partial: bool) -> Result<Value> {
             .map(|(index, _)| index)
             .collect();
         if matched.len() == words.len() || (include_partial && !matched.is_empty()) {
-            hits.push(json!({"id":id,"matched":matched,"excerpt":excerpt(&body,&words)}));
+            let (count, excerpts) = search_context(&body, &words);
+            let mut hit = json!({"id":id, "matched":matched, "excerpt":excerpts.first().map_or("", String::as_str)});
+            if include_partial {
+                hit["count"] = json!(count);
+                hit["additional"] = json!(excerpts.get(1..).unwrap_or_default());
+            }
+            hits.push(hit);
         }
     }
     Ok(json!(hits))
@@ -325,6 +366,24 @@ pub fn run(l: &Layout, action: Action) -> Result<Value> {
 }
 
 #[test]
+fn excerpts_count_distinct_hits_and_limit_preview_lines() {
+    let terms = ["ガイド", "ガイド", "ガイ", "abc"].map(String::from);
+    let (count, excerpts) = search_context("# ガイド\nｶﾞｲﾄﾞのＡＢＣ\nabc\nABC\nガイド", &terms);
+    assert_eq!(count, 6);
+    assert_eq!(excerpts, ["ガイドのABC", "abc", "ABC"]);
+    let long = format!("abc{}ｶﾞｲﾄﾞ", "İ".repeat(100));
+    let (count, excerpts) = search_context(&long, &terms);
+    assert_eq!(count, 2);
+    assert_eq!(excerpts.len(), 2);
+    assert!(excerpts[1].starts_with('…') && excerpts[1].ends_with("ガイド"));
+    assert_eq!(
+        search_context("# ABC", &terms),
+        (1, vec!["# ABC".to_string()])
+    );
+    assert_eq!(search_context("unrelated", &terms), (0, vec![]));
+}
+
+#[test]
 fn note_snapshot_requires_an_unambiguous_reference() {
     let id = "2026-12/recording-abc123";
     for body in [
@@ -357,7 +416,10 @@ fn all_words_in_heading_body_and_filename() -> Result<()> {
     assert!(text.ends_with("ガイド更新") && text.starts_with('…'));
     assert_eq!(hits[0]["matched"], json!([0, 1, 2]));
     assert_eq!(search(&l, "abc missing", false)?, json!([]));
-    assert_eq!(search(&l, "missing abc", true)?[0]["matched"], json!([1]));
+    let partial = search(&l, "missing abc", true)?;
+    assert_eq!(partial[0]["matched"], json!([1]));
+    assert_eq!(partial[0]["count"], 1);
+    assert_eq!(partial[0]["additional"], json!([]));
     Ok(())
 }
 

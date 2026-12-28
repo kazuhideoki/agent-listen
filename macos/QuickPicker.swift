@@ -21,6 +21,9 @@ struct Choice: Identifiable {
   var detail = ""
   var key = ""
   var keywords = ""
+  var section: String?
+  var excerpts: [String] = []
+  var count: Int?
   var run: (() -> Void)?
   func matches(_ words: [String]) -> Bool {
     Search.matches([title, key, keywords].joined(separator: " "), words: words)
@@ -63,49 +66,72 @@ struct QuickPicker: View {
         ScrollView {
           LazyVStack(spacing: 3) {
             ForEach(Array(choices.enumerated()), id: \.element.id) { i, choice in
-              Button {
-                choice.run?()
-              } label: {
-                HStack(spacing: 12) {
-                  Image(systemName: choice.icon).foregroundStyle(
-                    i == cursor ? Theme.active : Theme.muted
-                  )
-                  .frame(width: 20)
-                  VStack(alignment: .leading, spacing: 5) {
-                    Search.highlighted(choice.title, words).font(.system(size: 14, weight: .medium))
-                      .lineLimit(2)
-                    if !choice.detail.isEmpty {
-                      Search.highlighted(choice.detail, words).font(.system(size: 13))
-                        .foregroundStyle(Theme.muted).lineSpacing(3).lineLimit(
-                          mode == .library ? 4 : 2)
-                    }
-                  }
-                  Spacer()
-                  if !choice.key.isEmpty {
-                    KeyHint(choice.key)
-                  } else if i == cursor {
-                    Image(systemName: "return").foregroundStyle(Theme.muted)
-                  }
-                }.padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
-                  .background(
-                    i == cursor
-                      ? Theme.selected : (hover == choice.id ? Theme.sidebar : Color.clear),
-                    in: RoundedRectangle(cornerRadius: 8))
-              }.buttonStyle(.plain).focusable(false).id(i)
-                .disabled(searching)
-                .onHover { over in
-                  if over { hover = choice.id } else if hover == choice.id { hover = nil }
+              VStack(alignment: .leading, spacing: 3) {
+                if let section = choice.section, i == 0 || choices[i - 1].section != section {
+                  Text(section).font(Theme.small.weight(.semibold)).foregroundStyle(Theme.muted)
+                    .padding(.leading, 12).padding(.top, i == 0 ? 0 : 10).accessibilityAddTraits(
+                      .isHeader)
                 }
-                .accessibilityAddTraits(i == cursor ? .isSelected : [])
+                Button {
+                  choice.run?()
+                } label: {
+                  HStack(spacing: 12) {
+                    Image(systemName: choice.icon).foregroundStyle(
+                      i == cursor ? Theme.active : Theme.muted
+                    )
+                    .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 5) {
+                      Search.highlighted(choice.title, words).font(
+                        .system(size: 14, weight: .medium)
+                      )
+                      .lineLimit(2)
+                      if !choice.detail.isEmpty {
+                        HStack(spacing: 8) {
+                          Search.highlighted(choice.detail, words).foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                          if let count = choice.count, count > 0 {
+                            Text(tr(count == 1 ? "1 match" : "\(count) matches", "\(count)か所一致"))
+                              .foregroundStyle(Theme.active).fontWeight(.medium).fixedSize()
+                          }
+                        }.font(Theme.small)
+                      }
+                      ForEach(Array(choice.excerpts.enumerated()), id: \.offset) { _, line in
+                        Search.highlighted(line, words).font(.system(size: 13))
+                          .lineSpacing(3).lineLimit(mode == .library ? 2 : 1)
+                      }
+                    }
+                    Spacer()
+                    if !choice.key.isEmpty {
+                      KeyHint(choice.key)
+                    } else if i == cursor {
+                      Image(systemName: "return").foregroundStyle(Theme.muted)
+                    }
+                  }.padding(.horizontal, 12).padding(.vertical, mode == .shortcuts ? 6 : 10)
+                    .contentShape(Rectangle())
+                    .background(
+                      i == cursor
+                        ? Theme.selected : (hover == choice.id ? Theme.sidebar : Color.clear),
+                      in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain).focusable(false)
+                  .disabled(searching)
+                  .onHover { over in
+                    if over { hover = choice.id } else if hover == choice.id { hover = nil }
+                  }
+                  .accessibilityAddTraits(i == cursor ? .isSelected : [])
+              }.id(choice.id)
             }
           }
-        }.onChange(of: cursor) { proxy.scrollTo(cursor) }
-          .onChange(of: choices.first?.id) { if cursor == 0 { proxy.scrollTo(0, anchor: .top) } }
-          .overlay {
-            if choices.isEmpty && !searching {
-              Text(tr("No matches", "該当する項目がありません")).foregroundStyle(Theme.muted)
-            }
+        }.onChange(of: cursor) {
+          if choices.indices.contains(cursor) { proxy.scrollTo(choices[cursor].id) }
+        }
+        .onChange(of: choices.first?.id) {
+          if cursor == 0, let first = choices.first { proxy.scrollTo(first.id, anchor: .top) }
+        }
+        .overlay {
+          if choices.isEmpty && !searching {
+            Text(tr("No matches", "該当する項目がありません")).foregroundStyle(Theme.muted)
           }
+        }
       }
       HStack {
         if searching { ProgressView().controlSize(.small) }

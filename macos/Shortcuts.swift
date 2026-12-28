@@ -2,7 +2,7 @@ import SwiftUI
 
 enum Shortcut: Equatable {
   case quick, actions, help, find, search, next, previous, sidebar, panes
-  case settings, reload, drafts, play
+  case settings, reload, drafts, play, copyBody
   case skip(Int)
   case number(Int)
   case hints(Bool)
@@ -58,16 +58,46 @@ enum Shortcut: Equatable {
     }
   }
 
-  static let labels: [(String, String, String)] = [
-    ("⌘P", "Quick open", "クイックオープン"), ("⌘K", "Item actions", "項目の操作"),
-    ("⌘/", "Keyboard shortcuts", "ショートカット一覧"), ("⌘D", "Local drafts", "下書きを確認"),
-    ("⌘F", "Find in note", "メモ内を検索"), ("⌘⇧F", "Search library", "ライブラリを横断検索"),
-    ("⌘G  /  ↩", "Next match", "次の一致"), ("⌘⇧G  /  ⇧↩", "Previous match", "前の一致"),
-    ("⌘B", "Toggle sidebar", "サイドバーを開閉"), ("⌘⇧B", "Switch panes", "一覧と詳細を移動"),
-    ("⌘1–9  /  ⌘0", "Select item 1–10 · hold ⌘ for hints", "先頭10件へ移動 · ⌘ 長押しで番号を表示"),
-    ("↑ ↓  /  ⌃P ⌃N", "Move through items", "候補を移動"), ("Esc", "Close one level", "一段戻る"),
-    ("⌘⌥P  /  Space", "Play or pause", "再生・一時停止"), ("⌘⌥←  /  ⌘⌥→", "Skip five seconds", "5秒戻る・進む"),
-    ("⌘R", "Refresh", "再読み込み"), ("⌘,", "Settings", "設定"), ("⌘W", "Close window", "ウィンドウを閉じる"),
+  static let groups: [(String, String, [(String, String, String)])] = [
+    (
+      "Library", "ライブラリ",
+      [
+        ("⌘P", "Quick open", "クイックオープン"), ("⌘K", "Item actions", "項目の操作"),
+        ("⌘C", "Copy selection or note body", "選択範囲またはメモ本文をコピー"),
+        ("⌘D", "Local drafts", "下書きを確認"),
+      ]
+    ),
+    (
+      "Search", "検索",
+      [
+        ("⌘F", "Find in note or filter drafts", "メモ内検索・下書きの絞り込み"),
+        ("⌘⇧F", "Search library", "ライブラリを横断検索"),
+        ("⌘G  /  ↩", "Next match", "次の一致"), ("⌘⇧G  /  ⇧↩", "Previous match", "前の一致"),
+      ]
+    ),
+    (
+      "Playback", "再生",
+      [
+        ("⌘⌥P  /  Space", "Play or pause", "再生・一時停止"),
+        ("⌘⌥←  /  ⌘⌥→", "Skip five seconds", "5秒戻る・進む"),
+      ]
+    ),
+    (
+      "Navigation", "移動",
+      [
+        ("⌘B", "Toggle sidebar", "サイドバーを開閉"), ("⌘⇧B", "Switch panes", "一覧と詳細を移動"),
+        ("⌘1–9  /  ⌘0", "Select item 1–10 · hold ⌘ for hints", "先頭10件へ移動 · ⌘ 長押しで番号を表示"),
+        ("↑ ↓  /  ⌃P ⌃N", "Move through items", "候補を移動"), ("Esc", "Close one level", "一段戻る"),
+      ]
+    ),
+    (
+      "Window and settings", "ウィンドウと設定",
+      [
+        ("⌘/", "Keyboard shortcuts", "ショートカット一覧"), ("⌘R", "Refresh", "再読み込み"),
+        ("⌘,", "Settings", "設定"), ("⌘1–5", "Select a settings page", "設定の分類を切り替え"),
+        ("⌘W", "Close window", "ウィンドウを閉じる"),
+      ]
+    ),
   ]
 }
 
@@ -96,7 +126,11 @@ final class LibraryWindow: NSWindow {
       case "w" where styleMask.contains(.closable):
         performClose(nil)
         return true
-      case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+      case "c":
+        if !editing, (client?.selectedRange().length ?? 0) == 0, route?(.copyBody) == true {
+          return true
+        }
+        return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
       case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
       case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
       case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)

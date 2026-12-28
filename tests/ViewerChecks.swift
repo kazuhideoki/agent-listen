@@ -59,7 +59,9 @@ struct ViewerChecks {
       page: .notes, key: note.id, title: note.title, subtitle: "通話", metadata: "2026-12-23",
       time: nil, note: note)
     let queryWithMeta = "通話　ｶﾞｲﾄﾞ   開発 ２０２６"
-    let partial = SearchHit(id: note.id, matched: [1], excerpt: "ガイド")
+    let partial = SearchHit(
+      id: note.id, matched: [1], excerpt: "ガイド", count: 2, additional: ["別のガイド"])
+    precondition(partial.excerpts == ["ガイド", "別のガイド"])
     let hits = SearchResults(query: queryWithMeta, hits: [note.id: partial])
     precondition(hits.filtered([entry]).count == 1)
     precondition(SearchResults(query: queryWithMeta).filtered([entry]).isEmpty)
@@ -105,6 +107,8 @@ struct ViewerChecks {
     )
     precondition(
       Shortcut.decode(key: "", code: 53, modifiers: [], editing: true, composing: true) == nil)
+    let shortcutKeys = Shortcut.groups.flatMap { $0.2.map { $0.0 } }
+    precondition(Set(shortcutKeys).count == shortcutKeys.count && shortcutKeys.contains("⌘C"))
     let find = ReaderFind()
     find.count = 3
     find.move(-1)
