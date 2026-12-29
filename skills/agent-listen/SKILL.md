@@ -43,8 +43,8 @@ Verify conversation content against original audio unless the user asked only fo
 
 - **Interval & source selection**: Each `clip`, `listen`, or `verify` call accepts at most **20 minutes**; split longer meetings at topic boundaries. Pass repeatable `--source microphone` and `--source application:<bundle_id>` for the relevant tracks—omitting `--source` mixes **all** recorded sources in the window. Use `--snapshot YYYY-MM/recording-ID` for archived recordings (mutually exclusive with `--direct`).
 - **Choose the listening route**:
-  1. **Direct audio (preferred whenever `functions.exec` with `audio()` is available)**: Follow [direct.md](references/direct.md) and listen in the current session to preserve context and avoid duplicate model calls. Do not fall back to delegation on file/sandbox permission errors; switch only if the model or harness explicitly lacks audio input support.
-  2. **Delegated audio (text-only harnesses such as Claude Code or Antigravity, or non-audio models)**:
+  1. **Prefer direct audio** when the active model accepts Ogg Opus and a [documented procedure](references/direct.md) can deliver slices as audio and detect missing input. Follow that procedure in the current session. Never switch routes to bypass a permission error.
+  2. **Delegate** if audio input or a supported procedure is unavailable and the user allows sharing with a separate Codex CLI worker (configured model, default `gpt-6.3-astra`). If delegation is unavailable or outside scope, report what remains unverified.
      - Multi-minute chronological observation: `agent-listen listen START END --source SOURCE...`
      - Focused recheck of a specific claim or reaction: `agent-listen verify START END --source SOURCE... --question "What exception was agreed, and was deletion deferred?"`
      - Optional `--glossary "term1, term2"` supplies spelling hints only (never leading hypotheses). Read the entire Markdown file at the returned `file` path, preserve its observations verbatim when saving, and never invoke a nested listener from inside a worker.

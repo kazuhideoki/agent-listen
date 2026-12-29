@@ -228,6 +228,30 @@ fn a_path_symlink_resolves_resources_in_the_app() {
         fs::read_link(root.join(".agents/skills/agent-listen")).unwrap(),
         original
     );
+
+    let resources = contents.join("Resources/skills");
+    for file in [
+        "agent-listen/SKILL.md",
+        "agent-listen/references/direct.md",
+        "agent-listen/references/direct-codex.md",
+        "agent-listen/references/observation.md",
+        "agent-listen-admin/SKILL.md",
+    ] {
+        let dst = resources.join(file);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::copy(Path::new("skills").join(file), dst).unwrap();
+    }
+    let status = run(&["skill", "status"]);
+    assert_eq!(status[0]["matches_build"], true);
+    assert_eq!(status[1]["matches_build"], true);
+    assert_eq!(run(&["doctor"])["skills"]["agents"], status);
+
+    fs::remove_file(original.join("references/direct-codex.md")).unwrap();
+    let missing = run(&["skill", "status"]);
+    assert_eq!(missing[0]["state"], "linked");
+    assert_eq!(missing[0]["matches_build"], false);
+    assert_eq!(missing[1], status[1]);
+    assert_eq!(run(&["doctor"])["skills"]["agents"], missing);
 }
 
 #[test]
