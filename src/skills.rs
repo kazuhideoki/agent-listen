@@ -61,6 +61,10 @@ fn matches_build(name: &str, dir: &Path) -> bool {
                 "references/direct.md",
                 include_str!("../skills/agent-listen/references/direct.md"),
             ),
+            (
+                "references/direct-codex.md",
+                include_str!("../skills/agent-listen/references/direct-codex.md"),
+            ),
         ]
     } else {
         &[(
