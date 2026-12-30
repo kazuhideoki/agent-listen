@@ -74,13 +74,13 @@ agent-listen doctor
 
 `agent-listen doctor` verifies paths, skill links, and whether `codex` is on `PATH`, **not** model authentication or audio delivery. To test the full loop when you have permission to record and share a short test clip:
 
-1. Resume recording from the menu bar (or ask your agent to run `resume` and approve on your Mac), then grant macOS microphone / system audio access. The first local draft may download Apple Speech assets.
-2. Speak a 15–20 second test phrase with a correction (for example: *“Set audit retention to 30 days—actually make that 90 days, and leave auto-deletion open.”*), then wait a few seconds for the ~15-second chunk to finalize.
+1. Open Agent Listen if it is stopped. On an existing installation, opening the app can resume recording automatically. If paused, resume recording from the menu bar (or ask your agent to run `resume` and approve on your Mac), then grant macOS microphone / system audio access. The first local draft may download Apple Speech assets.
+2. Speak a 15–20 second test phrase with a correction (for example: *“Set audit retention to 30 days—actually make that 90 days, and leave auto-deletion open.”*). Then wait about 15–20 seconds after you finish speaking. The correction may fall in the next 15-second chunk. If search misses it, check whether local drafts are still processing.
 3. Ask a fresh agent session:
 
 > Use agent-listen to find the discussion about audit retention in the last 10 minutes. Verify the correction in the original audio, give me timestamps, and do not save a permanent copy.
 
-Pause or run `agent-listen forget --last 15m` afterward if you want to discard the test audio.
+Use `agent-listen pause` to stop recording. It keeps existing audio. If you choose to delete audio, review the time range on your Mac before confirming. `agent-listen forget --last 15m` deletes **all rolling audio from every source in the last 15 minutes**, including unrelated conversations.
 
 ## Browse the library
 
