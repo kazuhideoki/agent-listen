@@ -1,8 +1,13 @@
 # Agent Listen
 
-**Let an agent check what was actually said.** Agent Listen records selected audio on a Mac. It builds a rough local speech index and lets your agent hear the original sound behind a search result. A later session can reuse a timestamped note or listen again.
+**Give your AI agent ears to re-check what was actually said.** Agent Listen records selected audio locally on your Mac, builds a rough on-device speech index, and lets your agent hear the original sound behind a search hit whenever exact wording, corrections, or open questions matter.
 
-[Download for Apple silicon](https://github.com/kazuhideoki/agent-listen/releases/latest) · [Listening skill](skills/agent-listen/SKILL.md) · [Privacy and deletion](SECURITY.md) · [Architecture](docs/architecture.md)
+**English** · [日本語](README.ja.md) · [Download for Apple silicon (macOS 26+)](https://github.com/kazuhideoki/agent-listen/releases/latest) · [Privacy & deletion](SECURITY.md) · [Command guide](docs/usage.md) · [Architecture](docs/architecture.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/concept-en-dark.svg">
+  <img alt="Agent Listen concept diagram: local rolling recording and Apple Speech drafts on your Mac, on-demand original audio verification by your AI agent, and macOS-approved permanent snapshots and notes." src="docs/images/concept-en-light.svg">
+</picture>
 
 > **Question** — How long should we retain the audit log? Can we enable automatic deletion?
 >
@@ -10,116 +15,133 @@
 >
 > **Listening note** — At 09:00:03 the speaker corrects the first number. At 09:00:05 they confirm **90 days**. At 09:00:08 they say automatic deletion is still pending.
 
-A search hit locates the discussion. The correction changes what you would implement. This example comes from a synthetic voice check.
+A local draft locates the minute; listening to the original audio catches the correction that changes what you build. *(Synthetic voice check.)*
 
-## How it works
+## Privacy and control at a glance
 
-1. **Record locally.** Choose a microphone and individual apps in the menu bar. Each source has its own timeline. Apple Speech builds searchable drafts on the Mac.
-2. **Find the right minute.** Search notes and drafts. If the index is still catching up, check signal activity and finalized audio directly.
-3. **Listen to the evidence.** An audio-capable session can hear the selected clip directly. A text-only agent can ask an ephemeral Codex worker to listen. Both paths preserve gaps and distinguish a proposal from a decision.
-4. **Keep useful moments.** With approval, archive a meeting and write observations in Markdown. The note records which seconds were actually heard. Follow-up questions can go back to the same audio after rolling storage expires.
+- **Always local until you ask.** Recording, Ogg Opus clipping, and Apple Speech indexing run on your Mac without Python, FFmpeg, cloud transcription, or background model calls.
+- **Native macOS confirmations.** A fresh installation starts **paused**. Resuming capture, adding sources, changing storage paths, lowering retention, archiving, enrolling a speaker, and `forget` all require a native macOS dialog.
+- **Scoped sharing.** Only search hits, notes, glossary hints, and specific audio clips or speaker samples you ask an agent to inspect enter a model session. [See what each operation shares](SECURITY.md).
+- **Explicit source boundaries.** Each source has its own timeline. Selecting a browser can capture audio from **every tab and window** of that browser. Pause anytime from the menu bar or with `agent-listen pause`, and trim recent rolling audio with `forget --last 15m`.
 
-## Install
+<a id="install"></a>
 
-The signed release targets **Apple silicon and macOS 26 or later**. Recording, search and Ogg Opus export run without Python, FFmpeg, a cloud transcription service or a model subscription.
+## Setup
 
-1. Download the ZIP from [Releases](https://github.com/kazuhideoki/agent-listen/releases/latest). Extract it, move `AgentListen.app` to `/Applications` and open it. Look for the **pause icon** in the menu bar.
-2. Open **Recording sources**. The microphone is selected initially. Choose any permitted apps. A browser source can include audio from **every tab**. In **Settings**, check the speech locale and retention.
-3. Choose **Resume recording** only when you have permission to record. Confirm on the Mac and allow the requested microphone or system audio access. The first local draft may require a language download.
-4. Add the bundled CLI to your shell. These commands leave any existing command in place.
+Requires an **Apple silicon Mac running macOS 26 or later**.
+
+### 1. Install the app
+
+Download the signed ZIP from [Releases](https://github.com/kazuhideoki/agent-listen/releases/latest), extract it, and move `AgentListen.app` to `/Applications`. When opened on a new store, it places a **pause icon** in the menu bar without starting capture.
+
+### 2. Hand setup to your agent (recommended)
+
+Paste this prompt into the coding agent you already use (Codex, Claude Code, Antigravity, or another compatible harness):
+
+```text
+Set up Agent Listen for this environment: https://github.com/kazuhideoki/agent-listen
+
+Use /Applications/AgentListen.app/Contents/MacOS/agent-listen to connect the bundled skills for this harness, then read and follow Initial Setup & Verification in skills/agent-listen-admin/SKILL.md. Check the speech locale, candidate audio apps, and listening route with me before making changes. Do not launch the app or start recording unless I explicitly ask.
+```
+
+Once connected, start a **fresh agent session** so the harness discovers both bundled skills:
+- **[agent-listen](skills/agent-listen/SKILL.md)** — locates discussions, verifies original audio, and proposes timestamped notes or archives.
+- **[agent-listen-admin](skills/agent-listen-admin/SKILL.md)** — handles initial setup, capture sources, locale, retention, diagnostics, and `forget`.
+
+<details>
+<summary>Manual CLI and skill setup</summary>
+
+The bundled CLI works directly from `/Applications/AgentListen.app/Contents/MacOS/agent-listen`. Link the skills for your harness:
+
+| Harness | Command | Destination |
+| --- | --- | --- |
+| Codex and compatible agents | `/Applications/AgentListen.app/Contents/MacOS/agent-listen skill install` | `~/.agents/skills` |
+| Claude Code | `/Applications/AgentListen.app/Contents/MacOS/agent-listen skill install --target claude` | `~/.claude/skills` |
+| [Antigravity App and CLI](https://antigravity.google/docs/customization-discovery/?tab=cli) | `/Applications/AgentListen.app/Contents/MacOS/agent-listen skill install --target antigravity` | `~/.gemini/config/skills` |
+
+Optionally add `agent-listen` to `~/.local/bin` and persist it in your shell profile (for example `~/.zshrc`):
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 ln -s /Applications/AgentListen.app/Contents/MacOS/agent-listen "$HOME/.local/bin/agent-listen"
-export PATH="$HOME/.local/bin:$PATH"
+# Add ~/.local/bin to PATH in ~/.zshrc if needed, then verify:
 agent-listen doctor
 ```
 
-Keep `~/.local/bin` on the PATH used by your agent. If the link already exists, check `command -v agent-listen` before making changes.
+</details>
 
-### Browse the library
+### 3. Verify your first listening round-trip (optional)
 
-Open Agent Listen or choose **Library** from its menu bar icon. Launch at login keeps the window closed. The window follows the Mac’s light or dark appearance. Select the status at the top left to check recording sources, storage and indexing or to pause and resume. Use **⌘/** for the searchable [shortcut list](docs/usage.md#library-shortcuts).
+`agent-listen doctor` verifies paths, skill links, and whether `codex` is on `PATH`, **not** model authentication or audio delivery. To test the full loop when you have permission to record and share a short test clip:
 
-- **Notes** shows saved Markdown, including notes without audio. Click a clock time such as `09:03:21` to listen when the note identifies a saved recording with `snapshot_id` and the time falls within it.
-- **Audio** lists saved recordings by end time. Amber marks gaps on each track and on the player. Filter for recordings without notes, seek, skip five seconds or change speed. Playback reads up to two minutes at a time and leaves no clip files.
-- **Speakers** lists registered references by audio file modification time. Previewing a voice pauses a playing recording and resumes it afterwards. Ask the agent to [register a voice sample](docs/usage.md#optional-speaker-references) to hear the proposed audio and confirm its name on your Mac. Deleting a reference from its detail pane requires native confirmation.
+1. Open Agent Listen if it is stopped. On an existing installation, opening the app can resume recording automatically. If paused, resume recording from the menu bar (or ask your agent to run `resume` and approve on your Mac), then grant macOS microphone / system audio access. The first local draft may download Apple Speech assets.
+2. Speak a 15–20 second test phrase with a correction (for example: *“Set audit retention to 30 days—actually make that 90 days, and leave auto-deletion open.”*). Then wait about 15–20 seconds after you finish speaking. The correction may fall in the next 15-second chunk. If search misses it, check whether local drafts are still processing.
+3. Ask a fresh agent session:
 
-Use **⌘⇧F** to search across all three tabs or **⌘F** to find text in a note. **⌘K** and the row context menu offer the same actions. Copy the original Markdown, plain text, file path, IDs or a verification command. Running the copied `verify` command sends up to 20 minutes of audio from the current playhead (or the start) to the listening worker.
+> Use agent-listen to find the discussion about audit retention in the last 10 minutes. Verify the correction in the original audio, give me timestamps, and do not save a permanent copy.
 
-Open **Local drafts** with **⌘D** to check the last 12 hours by source. Select a timestamp to preview the original while it is still available. The view follows new drafts until you scroll up. Use **Jump to latest** to resume following. Text can outlive audio when storage is limited.
+Use `agent-listen pause` to stop recording. It keeps existing audio. If you choose to delete audio, review the time range on your Mac before confirming. `agent-listen forget --last 15m` deletes **all rolling audio from every source in the last 15 minutes**, including unrelated conversations.
 
-Closing the library stops playback and leaves the recorder running in its previous state.
+## Browse the library
 
-### Connect an agent
+Open **Agent Listen** or choose **Library** from the menu bar (Launch at login keeps the window closed). Click the recording status at the top left to inspect sources, indexing, and storage or to pause and resume. Press **⌘/** for the searchable [shortcut list](docs/usage.md#library-shortcuts).
 
-Run the install command for the harness you use, then start a fresh session. The links point to the two skills bundled inside the app and follow app updates.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/library-en-dark.png">
+  <img alt="Agent Listen Library window showing a timestamped listening note, recording status, and playback bar." src="docs/images/library-en-light.png">
+</picture>
 
-| Harness | Command | Destination |
+- **Notes** displays saved Markdown notes. Click any clock time such as `14:32:15` to replay that moment when the note links an archived `snapshot_id`.
+- **Audio** lists saved snapshots with amber markers for track gaps, speed controls, five-second skip, and bounded two-minute streaming without leaving temporary clip files.
+- **Speakers** previews and manages optional voice reference samples. Enrolling or deleting a reference always uses native macOS review and confirmation.
+- **Local drafts (⌘D)** streams the last 12 hours of on-device speech by source, following live chunks and letting you preview original audio while rolling storage still holds it.
+
+Use **⌘P** for Quick open, **⌘⇧F** to search across the library with highlighted excerpts, **⌘F** inside a note or Local drafts, and **⌘K** for item actions (including copying Markdown, plain text, paths, or a ready-to-run `verify` command).
+
+## Listening routes and tested environments
+
+Recording, local search, Library playback, and Ogg Opus clipping are **model-independent**. For original-audio verification, the listening skill selects a route based on session capability:
+
+| Route | When it is used | Requirements & tested setup |
 | --- | --- | --- |
-| Codex and compatible agents | `agent-listen skill install` | `~/.agents/skills` |
-| Claude Code | `agent-listen skill install --target claude` | `~/.claude/skills` |
-| [Antigravity App and CLI](https://antigravity.google/docs/customization-discovery/?tab=cli) | `agent-listen skill install --target antigravity` | `~/.gemini/config/skills` |
+| **Direct audio** ([contract](skills/agent-listen/references/direct.md)) | The active session can feed `clip-slice` (`audio/ogg` mono Opus) to an audio-capable model and detect omitted input | Tested with **Codex CLI 0.179.0** + **`gpt-6.3-astra`** ([Codex procedure](skills/agent-listen/references/direct-codex.md)) |
+| **Delegated audio** (`listen` / `verify`) | The active session lacks direct audio input or a verified adapter (e.g. Claude Code, Antigravity, or text-only models) | Spawns an ephemeral, read-only `codex` worker ([details](SECURITY.md#listening-worker)). Tested with **Codex CLI 0.179.0** + **`gpt-6.3-astra`** (`model` configurable in Settings or `config.toml`) |
 
-The [listening skill](skills/agent-listen/SKILL.md) handles conversation questions. The [administration skill](skills/agent-listen-admin/SKILL.md) handles recording, storage and diagnostics.
+Model availability and quotas depend on your provider account, and your harness may prompt for host permission to run `agent-listen` or `codex`.
 
-> Use agent-listen to find the discussion about retention in the last hour. Check the correction and the response in the audio. Give me timestamps and flag anything still open. Do not save a permanent copy.
+## CLI essentials
 
-Direct listening needs a session that accepts Ogg audio from a tool. Delegation needs a signed-in `codex` CLI on PATH with an audio-capable model. We tested Codex CLI 0.179.0 and `gpt-6.3-astra`. Model access and usage limits depend on the account. The model is configurable in Settings. A harness may require separate permission to run the CLI or read the returned note.
-
-**Before using a model**, check that you can share the selected content. Recording and indexing run locally. Search hits, notes, questions, glossary terms, clips and explicitly chosen voice references can enter model sessions. [See what each operation shares](SECURITY.md).
-
-## Use the CLI
-
-Wait for the first 15-second chunk to finish. Check the recording state and search recent drafts.
+All commands print JSON except `clip-slice`, which writes Ogg Opus bytes or Base64. Intervals `[START, END)` use Unix milliseconds or ISO 8601 timestamps with an explicit UTC offset.
 
 ```sh
 agent-listen status
 agent-listen find --minutes 60 retention audit
 agent-listen notes retention
-```
 
-Choose a window from the results. Replace these example timestamps with your own. Use an explicit UTC offset or Unix milliseconds. The end is exclusive.
-
-```sh
 start='2026-01-02T09:00:00+09:00'
 end='2026-01-02T09:01:00+09:00'
 agent-listen activity "$start" "$end"
 agent-listen draft "$start" "$end" --source microphone
-agent-listen clip "$start" "$end" --source microphone
-```
-
-Inspect `gaps` and `clip_id`. To listen locally, redirect `agent-listen clip-slice CLIP_ID` to a private `.ogg` file and open it in an Opus player. Exported copies have their own lifetime. To ask an authorized Codex worker instead, run a focused check.
-
-```sh
 agent-listen verify "$start" "$end" --source microphone \
-  --question "Which number was confirmed? What was deferred?"
+  --question "Which number was confirmed, and what remained open?"
 ```
 
-Read the Markdown file at the returned `file` path. Check `listened_ranges`, `gaps` and `limitations` before relying on the result. A successful read cannot establish that the interpretation is correct.
-
-### Recording controls
+Rolling storage defaults to **7 days** and **10 GB** (whichever limit is reached first); approved archives, saved notes, and speaker references persist until you remove them.
 
 ```sh
 agent-listen pause --for 30m
 agent-listen resume
 agent-listen sources discover
-agent-listen config show
 agent-listen storage
+agent-listen forget --last 15m
 ```
 
-A plain `pause` lasts until explicitly resumed. The app remembers recording state across restarts. Enable **Launch at login** only if you want it. Changing a storage path leaves existing files where they are.
-
-The defaults are **7 days** and **10 GB** of rolling audio, whichever limit is reached first. Archives, saved notes and voice references remain until you remove them. `forget --last 15m` asks for confirmation on the Mac and keeps those permanent files.
-
-[Command and storage guide](docs/usage.md) · [Observation format](skills/agent-listen/references/observation.md) · [Build and release](docs/build.md)
+[Command & storage guide](docs/usage.md) · [Observation format](skills/agent-listen/references/observation.md) · [Build & release](docs/build.md)
 
 ## Build from source
 
-On a Mac with Xcode 26 or later, a current stable Rust toolchain, CMake and Python 3, run `make check` and `make release`. The result is `dist/AgentListen.app`. Local builds use an ad hoc signature by default.
+With Xcode 26+, stable Rust, CMake, and Python 3 on macOS 26+, run `make check` and `make release` to produce `dist/AgentListen.app` (ad hoc signed locally). Run `make install` to build and update `/Applications/AgentListen.app`, or `make install APP="/path/to/AgentListen.app"` for an extracted release. See [local installation](docs/build.md#local-installation) for signing details.
 
-To build and update `/Applications/AgentListen.app` in one step, run `make install`. To install an extracted release, use `make install APP="/path/to/AgentListen.app"`. A running recorder restarts with a brief gap. See [local installation](docs/build.md#local-installation) for signing and destination options.
+Contributions are welcome—use synthetic audio in tests and keep personal recordings, transcripts, and diagnostics out of issues and pull requests.
 
-Contributions are welcome. Use synthetic inputs in tests and keep personal recordings, transcripts and diagnostics out of issues and pull requests.
-
-[MIT license](LICENSE). The release includes third-party notices in `Contents/Resources`.
+[MIT License](LICENSE). Third-party notices are bundled in `Contents/Resources`.
