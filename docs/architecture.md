@@ -67,7 +67,7 @@ SQLite uses `PRAGMA user_version = 1`. The app rejects unsupported versions. Sna
 
 ## Listening routes
 
-An audio-capable harness follows the [direct procedure](../skills/agent-listen/references/direct.md). Text-only harnesses request a worker. The parent renders normal-speed audio and prepares only the chosen references. It treats the question and spelling hints as untrusted data. The worker returns chronological observations and relative millisecond ranges. The parent reconciles these with successful reads and writes an absolute-time note in the clip cache.
+A session with a verified audio-input adapter follows the [direct procedure](../skills/agent-listen/references/direct.md) (such as [Codex](../skills/agent-listen/references/direct-codex.md)). Other sessions request a worker. The parent renders normal-speed audio and prepares only the chosen references. It treats the question and spelling hints as untrusted data. The worker returns chronological observations and relative millisecond ranges. The parent reconciles these with successful reads and writes an absolute-time note in the clip cache.
 
 The worker currently expects Codex CLI JSON events and an audio-capable model. A different model must support the same audio input and event contract. The listening skill owns routing and follow-up decisions. The [administration skill](../skills/agent-listen-admin/SKILL.md) owns configuration and capture changes.
 

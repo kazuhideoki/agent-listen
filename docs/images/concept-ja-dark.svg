@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 430" width="1040" height="430" role="img" aria-label="Agent Listen — 普段はMac内で完結し、必要な場面だけエージェントが原音を聴き直す">
+  <defs>
+    <style>
+      .f { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+    <marker id="arr-neutral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7d8ca4"/>
+    </marker>
+    <marker id="arr-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#75aaff"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#ffca68"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="1" y="1" width="1038" height="428" rx="14" fill="#13171d" stroke="#2c3442" stroke-width="1.5"/>
+
+  <!-- Zone 1: On Your Mac -->
+  <rect x="18" y="18" width="268" height="394" rx="12" fill="#1c2027" stroke="#323a47" stroke-width="1.25"/>
+  <text x="34" y="46" class="f" font-size="12" font-weight="700" fill="#90baff" letter-spacing="0.3">1 · Mac 内で常時完結</text>
+  <rect x="182" y="31" width="88" height="22" rx="11" fill="#203149" stroke="#446ca8" stroke-width="1"/>
+  <text x="226" y="46" text-anchor="middle" class="f" font-size="10.5" font-weight="600" fill="#90baff">外部送信ゼロ</text>
+
+  <!-- Block 1A: Sources -->
+  <rect x="34" y="70" width="236" height="68" rx="9" fill="#232934" stroke="#363f4e" stroke-width="1.2"/>
+  <circle cx="55" cy="104" r="11" fill="#203149"/>
+  <path d="M55 97 v8 M51 101 a4 4 0 0 0 8 0 M55 107 v3" stroke="#75aaff" stroke-width="1.7" stroke-linecap="round" fill="none"/>
+  <text x="74" y="99" class="f" font-size="13.5" font-weight="650" fill="#e6eaf1">マイク・選択アプリ音声</text>
+  <text x="74" y="119" class="f" font-size="11.5" fill="#a3b0c6">音源ごとに独立したタイムライン</text>
+
+  <!-- Arrow 1A -> 1B -->
+  <line x1="152" y1="138" x2="152" y2="164" stroke="#7d8ca4" stroke-width="1.6" marker-end="url(#arr-neutral)"/>
+
+  <!-- Block 1B: Rolling Audio -->
+  <rect x="34" y="168" width="236" height="78" rx="9" fill="#203149" stroke="#446ca8" stroke-width="1.3"/>
+  <text x="50" y="200" class="f" font-size="13.5" font-weight="700" fill="#e6eaf1">ローリング録音 (Opus)</text>
+  <text x="50" y="222" class="f" font-size="11.5" fill="#a3b0c6">約15秒チャンク · 既定 7日 / 10 GB</text>
+
+  <!-- Arrow 1B -> 1C -->
+  <line x1="152" y1="246" x2="152" y2="272" stroke="#7d8ca4" stroke-width="1.6" marker-end="url(#arr-neutral)"/>
+
+  <!-- Block 1C: Local Drafts -->
+  <rect x="34" y="276" width="236" height="76" rx="9" fill="#232934" stroke="#363f4e" stroke-width="1.2"/>
+  <text x="50" y="307" class="f" font-size="13.5" font-weight="650" fill="#e6eaf1">検索用の粗い下書き</text>
+  <text x="50" y="328" class="f" font-size="11.5" fill="#a3b0c6">Apple Speech オンデバイス索引</text>
+
+  <!-- Zone 1 Footer -->
+  <text x="152" y="388" text-anchor="middle" class="f" font-size="11" fill="#a3b0c6">初回は一時停止 · モデル不要で動作</text>
+
+  <!-- Zone 2: When You Ask -->
+  <rect x="374" y="18" width="304" height="394" rx="12" fill="#1c2027" stroke="#3c5a8a" stroke-width="1.35"/>
+  <text x="390" y="46" class="f" font-size="12" font-weight="700" fill="#90baff" letter-spacing="0.3">2 · 質問したときだけ</text>
+  <rect x="536" y="31" width="126" height="22" rx="11" fill="#3a2f1c" stroke="#6e5628" stroke-width="1"/>
+  <text x="599" y="46" text-anchor="middle" class="f" font-size="10.5" font-weight="650" fill="#ffca68">選択範囲のみ</text>
+
+  <!-- Block 2A: Question -->
+  <rect x="390" y="70" width="272" height="68" rx="9" fill="#232934" stroke="#363f4e" stroke-width="1.2"/>
+  <text x="406" y="97" class="f" font-size="13.5" font-weight="650" fill="#e6eaf1">あなたの質問</text>
+  <text x="406" y="119" class="f" font-size="11.5" fill="#a3b0c6">「保持期間は何日で確定したっけ？」</text>
+
+  <!-- Arrow 2A -> 2B -->
+  <line x1="526" y1="138" x2="526" y2="164" stroke="#7d8ca4" stroke-width="1.6" marker-end="url(#arr-neutral)"/>
+
+  <!-- Block 2B: AI Agent -->
+  <rect x="390" y="168" width="272" height="158" rx="10" fill="#203149" stroke="#75aaff" stroke-width="1.6"/>
+  <text x="408" y="196" class="f" font-size="15" font-weight="750" fill="#e6eaf1">AI エージェント</text>
+  <text x="408" y="219" class="f" font-size="12" fill="#a3b0c6">下書きと過去メモから時刻を特定し、</text>
+  <text x="408" y="239" class="f" font-size="12.5" font-weight="700" fill="#90baff">該当区間の原音クリップを聴き直す</text>
+  <rect x="406" y="255" width="240" height="54" rx="8" fill="#1c2027" stroke="#446ca8" stroke-width="1"/>
+  <text x="526" y="277" text-anchor="middle" class="f" font-size="11" font-weight="600" fill="#e6eaf1">セッション内で直接聴取</text>
+  <text x="526" y="295" text-anchor="middle" class="f" font-size="10.8" fill="#a3b0c6">または 読み取り専用 Codex ワーカー</text>
+
+  <!-- Arrow 2B -> 2C -->
+  <line x1="526" y1="326" x2="526" y2="344" stroke="#75aaff" stroke-width="1.8" marker-end="url(#arr-accent)"/>
+
+  <!-- Block 2C: Answer -->
+  <rect x="390" y="348" width="272" height="50" rx="9" fill="#1f2f46" stroke="#3f6396" stroke-width="1.2"/>
+  <text x="526" y="369" text-anchor="middle" class="f" font-size="13" font-weight="700" fill="#e6eaf1">時刻と根拠つきの回答</text>
+  <text x="526" y="387" text-anchor="middle" class="f" font-size="11" fill="#a3b0c6">言い直し・反応・保留事項まで確認</text>
+
+  <!-- Zone 3: Verified Memory -->
+  <rect x="754" y="18" width="268" height="394" rx="12" fill="#1c2027" stroke="#323a47" stroke-width="1.25"/>
+  <text x="770" y="46" class="f" font-size="12" font-weight="700" fill="#90baff" letter-spacing="0.3">3 · 検証済みの記録</text>
+
+  <!-- Block 3A: macOS Approval -->
+  <rect x="770" y="70" width="236" height="68" rx="9" fill="#3a2f1c" stroke="#6e5628" stroke-width="1.25"/>
+  <text x="786" y="97" class="f" font-size="13" font-weight="700" fill="#ffca68">macOS の確認ダイアログ</text>
+  <text x="786" y="119" class="f" font-size="11.3" fill="#ffca68">Mac 上で許可した区間のみ永続化</text>
+
+  <!-- Arrow 3A -> 3B -->
+  <line x1="888" y1="138" x2="888" y2="164" stroke="#ffca68" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+  <!-- Block 3B: Audio Snapshot -->
+  <rect x="770" y="168" width="236" height="88" rx="9" fill="#232934" stroke="#363f4e" stroke-width="1.2"/>
+  <text x="786" y="196" class="f" font-size="13.5" font-weight="650" fill="#e6eaf1">保存音声 (Snapshot)</text>
+  <text x="786" y="218" class="f" font-size="11.4" fill="#a3b0c6">原音チャンクと欠損範囲を保持</text>
+  <text x="786" y="237" class="f" font-size="11.4" fill="#a3b0c6">ローリング期限後も再生・再検証</text>
+
+  <!-- Block 3C: Listening Note -->
+  <rect x="770" y="272" width="236" height="88" rx="9" fill="#232934" stroke="#363f4e" stroke-width="1.2"/>
+  <text x="786" y="300" class="f" font-size="13.5" font-weight="650" fill="#e6eaf1">聴取メモ (Markdown)</text>
+  <text x="786" y="322" class="f" font-size="11.4" fill="#a3b0c6">時系列の観測内容と実際に聴いた</text>
+  <text x="786" y="341" class="f" font-size="11.4" fill="#a3b0c6">区間 (listened_ranges) を記録</text>
+
+  <!-- Privacy Boundary Divider & Badge (drawn above zones, cleanly centered at x=330 in 88px gap 286..374) -->
+  <line x1="330" y1="26" x2="330" y2="404" stroke="#3a4556" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <rect x="281" y="93" width="98" height="22" rx="11" fill="#3a2f1c" stroke="#6e5628" stroke-width="1"/>
+  <text x="330" y="108" text-anchor="middle" class="f" font-size="10" font-weight="650" fill="#ffca68">モデル送信境界</text>
+
+  <!-- Cross-Zone Horizontal Arrows -->
+  <!-- 1. Search drafts (1C -> 2B at y=306) -->
+  <line x1="270" y1="306" x2="386" y2="306" stroke="#7d8ca4" stroke-width="1.7" marker-end="url(#arr-neutral)"/>
+  <rect x="287" y="281" width="86" height="20" rx="10" fill="#1c2027" stroke="#363f4e" stroke-width="1"/>
+  <text x="330" y="295" text-anchor="middle" class="f" font-size="10.2" font-weight="650" fill="#a3b0c6">1. 索引検索</text>
+
+  <!-- 2. Hear original audio (1B -> 2B at y=208) -->
+  <line x1="270" y1="208" x2="386" y2="208" stroke="#75aaff" stroke-width="2.3" marker-end="url(#arr-accent)"/>
+  <rect x="281" y="182" width="98" height="21" rx="10.5" fill="#203149" stroke="#75aaff" stroke-width="1.2"/>
+  <text x="330" y="196.5" text-anchor="middle" class="f" font-size="10.3" font-weight="700" fill="#90baff">2. 原音聴取</text>
+
+  <!-- 3. Save with approval (2B -> 3B at y=208) -->
+  <line x1="662" y1="208" x2="766" y2="208" stroke="#ffca68" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+  <rect x="673" y="183" width="86" height="20" rx="10" fill="#3a2f1c" stroke="#6e5628" stroke-width="1"/>
+  <text x="716" y="197" text-anchor="middle" class="f" font-size="10.2" font-weight="650" fill="#ffca68">3. 承認保存</text>
+
+  <!-- 4. Reuse & re-verify (3C -> 2B at y=306) -->
+  <line x1="770" y1="306" x2="666" y2="306" stroke="#75aaff" stroke-width="1.7" marker-end="url(#arr-accent)"/>
+  <rect x="673" y="281" width="86" height="20" rx="10" fill="#1c2027" stroke="#446ca8" stroke-width="1"/>
+  <text x="716" y="295" text-anchor="middle" class="f" font-size="10.2" font-weight="650" fill="#90baff">4. 再利用</text>
+</svg>

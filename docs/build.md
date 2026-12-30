@@ -35,7 +35,7 @@ The installer runs with `xcrun swift`. Set `INSTALL_DIR="$HOME/Applications"` to
 
 The installer verifies a staged copy before quitting the running app. It rejects downgrades. When the installed app uses a signing certificate, the replacement must satisfy its signing requirement.
 
-An identical bundle leaves the recorder running. For an update, the installer swaps bundles and reopens the app only if it was running. Recording resumes according to the saved settings, with a short gap during the restart. On first install, open the app and follow the [setup guide](../README.md#install).
+An identical bundle leaves the recorder running. For an update, the installer swaps bundles and reopens the app only if it was running. Recording resumes according to the saved settings, with a short gap during the restart. On first install, open the app and follow the [setup guide](../README.md#setup).
 
 To update a Developer ID release, `make install` looks in your keychain for a Developer ID Application identity from the same team. If you do not have that identity, use the extracted release with `APP=...`. For a first build, use `IDENTITY="$SIGNING_IDENTITY"` to choose a signing identity. The default on a fresh install is ad hoc, which may require new permission grants after an update. Local builds skip notarization.
 

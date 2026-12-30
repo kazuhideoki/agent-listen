@@ -11,7 +11,26 @@ struct ViewerPreview {
         .timeIntervalSince1970) * 1000
   static let id = "2026-12/recording-example"
   static let title = "デザインレビューと次回の進め方"
+  static let englishTitle = "Audit Log Retention & Rollout"
   static let source = "application:org.example.Call"
+  static let englishMarkdown = """
+    # Audit Log Retention & Rollout
+    snapshot_id: 2026-12/recording-example
+    ## Verified decisions
+    Keep rolling audio local and **verify decisive numbers in the original audio** before shipping policy changes.
+
+    - 14:32:10 Initial proposal mentions a 30-day audit retention window
+    - 14:32:15 Speaker corrects the first number and confirms **90 days**
+    - 14:38:00 Automatic deletion remains deferred pending security review
+
+    ## Open follow-up
+    > Click any timestamp above to replay the archived recording around that moment.
+
+    **Next review**  Dec 30 10:00
+    ```
+    status = ready
+    ```
+    """
   static let markdown = """
     # デザインレビューと次回の進め方
     snapshot_id: 2026-12/recording-example
@@ -57,11 +76,18 @@ struct ViewerPreview {
   }
 
   static func respond(_ args: [String]) {
+    let en = ProcessInfo.processInfo.environment["VIEWER_TEST_LANG"] == "en"
     let command = args.first == "viewer" ? args.dropFirst().first : args.first
     var value: Any = []
     switch command {
     case "list":
-      let names = [title, "アプリの動作確認", "来週の予定とタスク整理", "開発環境のセットアップ", "プロジェクト定例", "リリースの振り返り"]
+      let names =
+        en
+        ? [
+          englishTitle, "API Rate Limit Follow-up", "Weekly Product Sync",
+          "Onboarding Setup Check", "Architecture Walkthrough", "Release Retrospective",
+        ]
+        : [title, "アプリの動作確認", "来週の予定とタスク整理", "開発環境のセットアップ", "プロジェクト定例", "リリースの振り返り"]
       let notes: [Object] = names.enumerated().map { i, label in
         var note: Object = [
           "id": "2026-12/\(i).md", "title": label, "path": "/Example/\(i).md",
@@ -70,17 +96,21 @@ struct ViewerPreview {
         if i == 0 { note["snapshot"] = id }
         return note
       }
-      let speakers: [Object] = ["青木 葵", "林 健太", "佐藤 リナ", "John Doe"].enumerated().map { i, name in
+      let speakerNames =
+        en
+        ? ["Alex Chen", "Maya Patel", "Kenji Sato", "Elena Rostova"]
+        : ["青木 葵", "林 健太", "佐藤 リナ", "John Doe"]
+      let speakers: [Object] = speakerNames.enumerated().map { i, name in
         ["id": "speaker-00\(i+1)", "name": name, "updated": start - i, "seconds": 7.5]
       }
       value =
         ["notes": notes, "snapshots": [snapshot], "speakers": speakers, "skipped": 0] as Object
     case "note":
       switch args.last {
-      case "2026-12/0.md": value = markdown
+      case "2026-12/0.md": value = en ? englishMarkdown : markdown
       case "2026-12/1.md":
         value = (0..<60).map { "## テスト \($0)\n項目の内容を確認します。\n" }.joined() + "最終段落"
-      default: value = "テスト用のメモ本文です。"
+      default: value = en ? "Synthetic listening note body." : "テスト用のメモ本文です。"
       }
     case "search":
       let data = FileHandle.standardInput.readDataToEndOfFile()
@@ -163,6 +193,24 @@ struct ViewerPreview {
   }
 
   static func main() {
+    if let idx = CommandLine.arguments.firstIndex(of: "--readme-screenshots"),
+      idx + 1 < CommandLine.arguments.count
+    {
+      let lang = CommandLine.arguments[idx + 1]
+      _ = NSApplication.shared
+      NSApp.setActivationPolicy(.accessory)
+      Task {
+        do {
+          try await renderReadmeScreenshots(en: lang == "en")
+          exit(0)
+        } catch {
+          print(error)
+          exit(1)
+        }
+      }
+      NSApp.run()
+      return
+    }
     if CommandLine.arguments.count > 1 {
       respond(Array(CommandLine.arguments.dropFirst()))
       return
@@ -181,6 +229,56 @@ struct ViewerPreview {
     }
     NSApp.run()
   }
+  static func renderReadmeScreenshots(en: Bool) async throws {
+    let folder = URL(fileURLWithPath: "docs/images")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let cli = LibraryCLI(url: URL(fileURLWithPath: CommandLine.arguments[0]))
+    let recorder = Recorder(cli: cli)
+    recorder.status = status
+    recorder.apps = [source: "Example Call"]
+    let player = Playback(cli: cli)
+    let rec = try JSONDecoder().decode(Recording.self, from: json(snapshot)!)
+    player.recording = rec
+    player.title = en ? englishTitle : title
+    player.position = en ? 135 : 130
+    let window = LibraryWindow(
+      contentRect: NSRect(x: -3000, y: 0, width: 1080, height: 700),
+      styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+
+    func save(_ name: String) async throws {
+      try await Task.sleep(for: .milliseconds(350))
+      let view = window.contentView!
+      view.layoutSubtreeIfNeeded()
+      let box = view.bounds
+      let image = view.bitmapImageRepForCachingDisplay(in: box)!
+      view.cacheDisplay(in: box, to: image)
+      try image.representation(using: .png, properties: [:])!.write(
+        to: folder.appendingPathComponent(name + ".png"))
+      print(name, box.size)
+    }
+
+    if en {
+      setenv("VIEWER_TEST_LANG", "en", 1)
+      recorder.status["config"] = [
+        "language": "en", "transcription": true, "sources": ["microphone", source], "max_gb": 10,
+      ]
+    } else {
+      unsetenv("VIEWER_TEST_LANG")
+    }
+    defer { unsetenv("VIEWER_TEST_LANG") }
+    let prefix = en ? "library-en" : "library-ja"
+    window.appearance = NSAppearance(named: .aqua)
+    window.contentView = NSHostingView(
+      rootView: Viewer(player: player, recorder: recorder, ja: !en))
+    window.makeKeyAndOrderFront(nil)
+    try await Task.sleep(for: .milliseconds(650))
+    try await save("\(prefix)-light")
+    window.appearance = NSAppearance(named: .darkAqua)
+    try await save("\(prefix)-dark")
+    window.orderOut(nil)
+  }
+
   static func render() async throws {
     let folder = URL(fileURLWithPath: "target/preview")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -492,14 +590,25 @@ struct ViewerPreview {
       navigation.page = page
       try await snap("settings-\(page.rawValue)")
     }
+    setenv("VIEWER_TEST_LANG", "en", 1)
     recorder.status["config"] = [
       "language": "en", "transcription": true, "sources": ["microphone", source], "max_gb": 10,
     ]
+    player.recording = recording
+    player.title = englishTitle
+    player.position = 130
     window.contentView = NSHostingView(
       rootView: Viewer(player: player, recorder: recorder, ja: false))
-    window.setContentSize(.init(width: 800, height: 510))
+    window.setContentSize(.init(width: 1080, height: 700))
     try await settle(500)
+    try await snap("english-library")
+    window.appearance = NSAppearance(named: .darkAqua)
+    try await snap("english-dark")
+    window.appearance = NSAppearance(named: .aqua)
+    window.setContentSize(.init(width: 800, height: 510))
+    try await settle(300)
     try await snap("english")
+    unsetenv("VIEWER_TEST_LANG")
     window.orderOut(nil)
   }
 }
